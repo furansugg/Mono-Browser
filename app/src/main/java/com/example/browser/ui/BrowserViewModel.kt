@@ -1,0 +1,1312 @@
+package com.example.browser.ui
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.ValueCallback
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.MonoBrowserApp
+import com.example.browser.adblock.AdBlockStatsSnapshot
+import com.example.browser.adblock.BlockedEvent
+import com.example.browser.bookmarks.BookmarkHtmlCodec
+import com.example.browser.engine.BrowserUrlUtils
+import com.example.browser.engine.ChromiumWebViewPool
+import com.example.browser.engine.ChromiumWebViewSession
+import com.example.browser.engine.EngineTabRuntimeState
+import com.example.browser.engine.PendingExternalRedirect
+import com.example.browser.engine.PendingSitePermission
+import com.example.browser.engine.ReaderArticle
+import com.example.browser.engine.SiteCapability
+import com.example.browser.extensions.TocHeading
+import com.example.browser.privacy.PrivacyUrlSanitizer
+import com.example.browser.storage.AddressBarPosition
+import com.example.browser.storage.BookmarkEntity
+import com.example.browser.storage.BrowserPreferencesState
+import com.example.browser.storage.CustomFilterRuleEntity
+import com.example.browser.storage.DownloadEntity
+import com.example.browser.storage.DownloadStatus
+import com.example.browser.storage.FilterSubscriptionEntity
+import com.example.browser.storage.HistoryEntity
+import com.example.browser.storage.HomepageBgStyle
+import com.example.browser.storage.PermissionState
+import com.example.browser.storage.ReaderThemeMode
+import com.example.browser.storage.SitePermissionEntity
+import com.example.browser.storage.TabLayoutMode
+import com.example.browser.storage.ToolbarActionItem
+import com.example.browser.storage.WorkspaceEntity
+import com.example.browser.storage.WorkspaceRuleEntity
+import com.example.browser.tabs.BrowserTab
+import com.example.browser.tabs.ClosedTabRecord
+import com.example.browser.tabs.DefaultWorkspaces
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+sealed interface BrowserDestination {
+    data object Browser : BrowserDestination
+    data object TabOverview : BrowserDestination
+    data object Bookmarks : BrowserDestination
+    data object History : BrowserDestination
+    data object Downloads : BrowserDestination
+    data object Settings : BrowserDestination
+    data object AdBlockSettings : BrowserDestination
+    data object ReaderMode : BrowserDestination
+    data object PluginsAndExtensions : BrowserDestination
+}
+
+data class OmniboxSuggestion(
+    val title: String,
+    val url: String,
+    val isBookmark: Boolean,
+    val commandId: String? = null,
+)
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as MonoBrowserApp
+    private val db = app.database
+    val prefsStore = app.preferences
+    val adBlockEngine = app.adBlockEngine
+    val downloadManager = app.downloadManager
+
+    private val _prefs = MutableStateFlow(BrowserPreferencesState())
+    val prefs: StateFlow<BrowserPreferencesState> = _prefs.asStateFlow()
+
+    private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
+    val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow<String?>(null)
+    val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    // Split-Screen Dual-Tab State
+    private val _splitScreenEnabled = MutableStateFlow(false)
+    val splitScreenEnabled: StateFlow<Boolean> = _splitScreenEnabled.asStateFlow()
+
+    private val _secondaryTabId = MutableStateFlow<String?>(null)
+    val secondaryTabId: StateFlow<String?> = _secondaryTabId.asStateFlow()
+
+    private val _activePaneIndex = MutableStateFlow(0)
+    val activePaneIndex: StateFlow<Int> = _activePaneIndex.asStateFlow()
+
+    private val _closedTabs = MutableStateFlow<List<ClosedTabRecord>>(emptyList())
+    val closedTabs: StateFlow<List<ClosedTabRecord>> = _closedTabs.asStateFlow()
+
+    private val _destination = MutableStateFlow<BrowserDestination>(BrowserDestination.Browser)
+    val destination: StateFlow<BrowserDestination> = _destination.asStateFlow()
+
+    private val _isInitialized = MutableStateFlow(false)
+    val isInitialized: StateFlow<Boolean> = _isInitialized.asStateFlow()
+
+    private val _findBarVisible = MutableStateFlow(false)
+    val findBarVisible: StateFlow<Boolean> = _findBarVisible.asStateFlow()
+
+    private val _siteShieldOpen = MutableStateFlow(false)
+    val siteShieldOpen: StateFlow<Boolean> = _siteShieldOpen.asStateFlow()
+
+    private val _menuSheetOpen = MutableStateFlow(false)
+    val menuSheetOpen: StateFlow<Boolean> = _menuSheetOpen.asStateFlow()
+
+    private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
+    val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
+
+    private val _readerLoading = MutableStateFlow(false)
+    val readerLoading: StateFlow<Boolean> = _readerLoading.asStateFlow()
+
+    private val _tocHeadings = MutableStateFlow<List<TocHeading>?>(null)
+    val tocHeadings: StateFlow<List<TocHeading>?> = _tocHeadings.asStateFlow()
+
+    private val _pendingPermission = MutableStateFlow<PendingSitePermission?>(null)
+    val pendingPermission: StateFlow<PendingSitePermission?> = _pendingPermission.asStateFlow()
+
+    private val _pendingExternalRedirect = MutableStateFlow<PendingExternalRedirect?>(null)
+    val pendingExternalRedirect: StateFlow<PendingExternalRedirect?> = _pendingExternalRedirect.asStateFlow()
+
+    private val _qrCodeUrl = MutableStateFlow<String?>(null)
+    val qrCodeUrl: StateFlow<String?> = _qrCodeUrl.asStateFlow()
+
+    private val _omniboxSuggestions = MutableStateFlow<List<OmniboxSuggestion>>(emptyList())
+    val omniboxSuggestions: StateFlow<List<OmniboxSuggestion>> = _omniboxSuggestions.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _isUpdatingFilters = MutableStateFlow(false)
+    val isUpdatingFilters: StateFlow<Boolean> = _isUpdatingFilters.asStateFlow()
+
+    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private val _pendingFilePickerMimeTypes = MutableStateFlow<Array<String>?>(null)
+    val pendingFilePickerMimeTypes: StateFlow<Array<String>?> = _pendingFilePickerMimeTypes.asStateFlow()
+
+    val workspaces: StateFlow<List<WorkspaceEntity>> = db.workspaceDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultWorkspaces.list())
+
+    val workspaceRules: StateFlow<List<WorkspaceRuleEntity>> = db.workspaceRuleDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = db.bookmarkDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shortcuts: StateFlow<List<BookmarkEntity>> = db.bookmarkDao().observeShortcuts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntity>> = db.historyDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentHistory: StateFlow<List<HistoryEntity>> = db.historyDao().observeRecent(6)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads: StateFlow<List<DownloadEntity>> = downloadManager.downloadsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sitePermissions: StateFlow<List<SitePermissionEntity>> = db.sitePermissionDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filterSubscriptions: StateFlow<List<FilterSubscriptionEntity>> = adBlockEngine.subscriptionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val customFilterRules: StateFlow<List<CustomFilterRuleEntity>> = adBlockEngine.customRulesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val adBlockStats: StateFlow<AdBlockStatsSnapshot> = adBlockEngine.statsFlow
+
+    val activeTab: StateFlow<BrowserTab?> = combine(
+        _tabs, _activeTabId, _secondaryTabId, _splitScreenEnabled, _activePaneIndex
+    ) { list, primaryId, secId, split, paneIdx ->
+        val targetId = if (split && paneIdx == 1 && secId != null) secId else primaryId
+        list.firstOrNull { it.id == targetId } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val primaryTab: StateFlow<BrowserTab?> = combine(_tabs, _activeTabId) { list, id ->
+        list.firstOrNull { it.id == id } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val secondaryTab: StateFlow<BrowserTab?> = combine(_tabs, _secondaryTabId) { list, id ->
+        list.firstOrNull { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val webViewPool = ChromiumWebViewPool(
+        context = application,
+        adBlockEngine = adBlockEngine,
+        sitePermissionDao = db.sitePermissionDao(),
+        scope = viewModelScope,
+        getPrefs = { _prefs.value },
+        onStateUpdate = { tabId, updater ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _tabs.update { current ->
+                    current.map { tab ->
+                        if (tab.id != tabId) tab else {
+                            val next = updater(
+                                EngineTabRuntimeState(
+                                    url = tab.url,
+                                    title = tab.title,
+                                    progress = tab.progress,
+                                    isLoading = tab.isLoading,
+                                    canGoBack = tab.canGoBack,
+                                    canGoForward = tab.canGoForward,
+                                    isSecureHttps = tab.isSecureHttps,
+                                    favicon = tab.favicon,
+                                    desktopMode = tab.desktopMode,
+                                    findActiveMatchIndex = tab.findActiveMatchIndex,
+                                    findTotalMatches = tab.findTotalMatches,
+                                    errorDescription = tab.errorDescription,
+                                    loadDurationMs = tab.loadDurationMs,
+                                    requestCount = tab.requestCount,
+                                    articleDetected = tab.articleDetected,
+                                )
+                            )
+                            tab.copy(
+                                url = next.url,
+                                title = next.title,
+                                progress = next.progress,
+                                isLoading = next.isLoading,
+                                canGoBack = next.canGoBack,
+                                canGoForward = next.canGoForward,
+                                isSecureHttps = next.isSecureHttps,
+                                favicon = next.favicon,
+                                desktopMode = next.desktopMode,
+                                findActiveMatchIndex = next.findActiveMatchIndex,
+                                findTotalMatches = next.findTotalMatches,
+                                errorDescription = next.errorDescription,
+                                loadDurationMs = next.loadDurationMs,
+                                requestCount = next.requestCount,
+                                articleDetected = next.articleDetected,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        onPageCommitted = { tabId, url, title, isPrivate ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val tab = _tabs.value.firstOrNull { it.id == tabId }
+                if (tab != null && !isPrivate) {
+                    db.savedTabDao().upsert(tab.toSavedEntity())
+                    val existing = db.historyDao().findByUrl(url)
+                    db.historyDao().upsert(
+                        HistoryEntity(
+                            id = existing?.id ?: 0,
+                            url = url,
+                            title = title.ifBlank { BrowserUrlUtils.formatDisplayUrl(url) },
+                            visitedAt = System.currentTimeMillis(),
+                            visitCount = (existing?.visitCount ?: 0) + 1,
+                        )
+                    )
+                }
+            }
+        },
+        onDownloadRequested = { req ->
+            downloadManager.enqueueDownload(req)
+            showToast("Downloading ${android.webkit.URLUtil.guessFileName(req.url, req.contentDisposition, req.mimeType)}")
+        },
+        onPermissionPrompt = { req ->
+            viewModelScope.launch(Dispatchers.Main) { _pendingPermission.value = req }
+        },
+        onExternalRedirectPrompt = { redirect ->
+            viewModelScope.launch(Dispatchers.Main) { _pendingExternalRedirect.value = redirect }
+        },
+        onPopupBlocked = { _ ->
+            showToast("Pop-up blocked")
+        },
+        onFileChooserRequested = { callback, mimeTypes ->
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = callback
+            _pendingFilePickerMimeTypes.value = mimeTypes
+        },
+        onOpenInNewTab = { url, isPrivate ->
+            viewModelScope.launch(Dispatchers.Main) {
+                createNewTab(initialUrl = url, isPrivate = isPrivate, switchTo = true)
+            }
+        },
+    )
+
+    init {
+        viewModelScope.launch {
+            launch {
+                prefsStore.preferencesFlow.collect { latest ->
+                    _prefs.value = latest
+                    webViewPool.applySettingsToAll(latest)
+                }
+            }
+            launch {
+                db.sitePermissionDao().observeAll().collect { list ->
+                    adBlockEngine.updateSiteAllowlistSnapshot(list.associate { it.host to it.adBlockEnabled })
+                    webViewPool.updateSitePolicySnapshots(
+                        jsMap = list.associate { it.host to it.allowJavaScript },
+                        thirdPartyCookiesMap = list.associate { it.host to it.thirdPartyCookiesAllowed },
+                    )
+                }
+            }
+
+            adBlockEngine.initialize()
+            db.workspaceDao().insertAllIgnore(DefaultWorkspaces.list())
+
+            val initialPrefs = prefsStore.preferencesFlow.first()
+            _prefs.value = initialPrefs
+
+            if (!initialPrefs.onboardingCompleted && db.bookmarkDao().observeShortcuts().first().isEmpty()) {
+                seedDefaultShortcuts()
+            }
+
+            val savedTabs = db.savedTabDao().getAll()
+            if (savedTabs.isEmpty()) {
+                val starter = BrowserTab(
+                    workspaceId = initialPrefs.activeWorkspaceId,
+                    url = "",
+                    title = "Mono Home",
+                    desktopMode = initialPrefs.desktopModeByDefault,
+                )
+                _tabs.value = listOf(starter)
+                _activeTabId.value = starter.id
+                db.savedTabDao().upsert(starter.toSavedEntity())
+            } else {
+                val restored = savedTabs.map { entity ->
+                    BrowserTab(
+                        id = entity.id,
+                        workspaceId = entity.workspaceId,
+                        url = entity.url,
+                        title = entity.title,
+                        isPrivate = false,
+                        isPinned = entity.isPinned,
+                        groupId = entity.groupId,
+                        groupName = entity.groupName,
+                        desktopMode = entity.desktopMode,
+                        lastAccessedAt = entity.lastAccessedAt,
+                        sortOrder = entity.sortOrder,
+                    )
+                }
+                _tabs.value = restored
+                val wsTabs = restored.filter { it.workspaceId == initialPrefs.activeWorkspaceId }
+                _activeTabId.value = (wsTabs.maxByOrNull { it.lastAccessedAt } ?: restored.first()).id
+            }
+
+            _isInitialized.value = true
+        }
+    }
+
+    private suspend fun seedDefaultShortcuts() {
+        val defaults = listOf(
+            BookmarkEntity(url = "https://duckduckgo.com", title = "DuckDuckGo", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(url = "https://www.wikipedia.org", title = "Wikipedia", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(url = "https://github.com", title = "GitHub", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(url = "https://news.ycombinator.com", title = "Hacker News", folder = "Shortcuts", isShortcut = true),
+        )
+        defaults.forEach { db.bookmarkDao().upsert(it) }
+    }
+
+    fun completeOnboarding(selectedSearchEngineId: String, includeStarterShortcuts: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setSearchEngine(selectedSearchEngineId)
+            if (!includeStarterShortcuts) {
+                val existing = db.bookmarkDao().observeShortcuts().first()
+                existing.forEach { db.bookmarkDao().deleteById(it.id) }
+            }
+            prefsStore.setOnboardingCompleted(true)
+        }
+    }
+
+    fun getOrCreateSessionForTab(tab: BrowserTab): ChromiumWebViewSession {
+        val session = webViewPool.getOrCreateSession(
+            tabId = tab.id,
+            isPrivate = tab.isPrivate,
+            initialDesktopMode = tab.desktopMode,
+        )
+        if (tab.url.isNotBlank() && session.webView.url.isNullOrBlank()) {
+            session.loadUrl(tab.url)
+        }
+        return session
+    }
+
+    fun navigateToInput(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.startsWith(">")) {
+            executeCommand(trimmed.removePrefix(">").trim())
+            _omniboxSuggestions.value = emptyList()
+            return
+        }
+        val resolved = BrowserUrlUtils.resolveInput(trimmed, _prefs.value)
+        if (resolved.isBlank()) return
+        _omniboxSuggestions.value = emptyList()
+
+        // Workspace Auto-Rules routing
+        val targetHost = BrowserUrlUtils.extractHost(resolved)
+        val matchedRule = workspaceRules.value.firstOrNull { rule ->
+            val pattern = rule.domainPattern.lowercase().trim()
+            pattern.isNotEmpty() && (targetHost == pattern || targetHost.endsWith(".$pattern"))
+        }
+        if (matchedRule != null && matchedRule.workspaceId != _prefs.value.activeWorkspaceId && activeTab.value?.isPrivate != true) {
+            val wsName = workspaces.value.firstOrNull { it.id == matchedRule.workspaceId }?.name ?: matchedRule.workspaceId
+            viewModelScope.launch {
+                prefsStore.setActiveWorkspaceId(matchedRule.workspaceId)
+                createNewTab(initialUrl = resolved, workspaceId = matchedRule.workspaceId, switchTo = true)
+                showToast("Routed to $wsName workspace")
+            }
+            return
+        }
+
+        val current = activeTab.value ?: return
+        loadUrlInTab(current.id, resolved)
+    }
+
+    fun executeCommand(commandInput: String) {
+        val cmd = commandInput.trim().lowercase()
+        when {
+            cmd == "new" || cmd == "tab" -> createNewTab()
+            cmd == "private" || cmd == "incognito" -> createNewTab(isPrivate = true)
+            cmd == "reader" -> openReaderMode()
+            cmd == "desktop" -> toggleDesktopMode()
+            cmd == "split" -> toggleSplitScreen()
+            cmd == "burn" || cmd == "nuke" -> burnSession()
+            cmd == "clear" -> clearBrowsingData(true, true, true, false)
+            cmd == "bookmarks" -> navigateTo(BrowserDestination.Bookmarks)
+            cmd == "history" -> navigateTo(BrowserDestination.History)
+            cmd == "downloads" -> navigateTo(BrowserDestination.Downloads)
+            cmd == "settings" -> navigateTo(BrowserDestination.Settings)
+            cmd == "adblock" || cmd == "shield" -> navigateTo(BrowserDestination.AdBlockSettings)
+            cmd == "plugins" || cmd == "extensions" -> navigateTo(BrowserDestination.PluginsAndExtensions)
+            cmd == "qr" -> openQrCodeForActiveTab()
+            cmd == "save" || cmd == "offline" -> saveActivePageOffline()
+            cmd == "toc" -> openTableOfContents()
+            cmd.startsWith("workspace ") -> {
+                val targetName = cmd.removePrefix("workspace ").trim()
+                val ws = workspaces.value.firstOrNull { it.name.equals(targetName, true) || it.id.equals(targetName, true) }
+                if (ws != null) {
+                    switchWorkspace(ws.id)
+                    showToast("Switched to ${ws.name}")
+                } else {
+                    showToast("Workspace '$targetName' not found")
+                }
+            }
+            else -> showToast("Unknown command: >$commandInput")
+        }
+    }
+
+    fun loadUrlInTab(tabId: String, url: String) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        val normalized = BrowserUrlUtils.resolveInput(url, _prefs.value)
+        _tabs.update { list ->
+            list.map {
+                if (it.id == tabId) {
+                    it.copy(
+                        url = normalized,
+                        title = BrowserUrlUtils.formatDisplayUrl(normalized).ifBlank { normalized },
+                        isLoading = true,
+                        progress = 10,
+                        isSecureHttps = normalized.startsWith("https://", true),
+                        lastAccessedAt = System.currentTimeMillis(),
+                    )
+                } else it
+            }
+        }
+        _destination.value = BrowserDestination.Browser
+        val session = webViewPool.getOrCreateSession(tab.id, tab.isPrivate, tab.desktopMode)
+        session.loadUrl(normalized)
+        persistTabIfNormal(tabId)
+    }
+
+    fun goHome() {
+        val tab = activeTab.value ?: return
+        webViewPool.destroySession(tab.id)
+        _tabs.update { list ->
+            list.map {
+                if (it.id == tab.id) {
+                    it.copy(
+                        url = "",
+                        title = "Mono Home",
+                        isLoading = false,
+                        progress = 0,
+                        canGoBack = false,
+                        canGoForward = false,
+                        favicon = null,
+                        errorDescription = null,
+                        articleDetected = false,
+                    )
+                } else it
+            }
+        }
+        _findBarVisible.value = false
+        _destination.value = BrowserDestination.Browser
+        persistTabIfNormal(tab.id)
+    }
+
+    fun goBack() {
+        val tab = activeTab.value ?: return
+        val session = webViewPool.getSession(tab.id)
+        if (session != null && session.webView.canGoBack()) {
+            session.goBack()
+        } else if (!tab.isHomepage) {
+            goHome()
+        }
+    }
+
+    fun goForward() {
+        val tab = activeTab.value ?: return
+        webViewPool.getSession(tab.id)?.goForward()
+    }
+
+    fun reloadOrStop() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        val session = getOrCreateSessionForTab(tab)
+        if (tab.isLoading) session.stopLoading() else session.reload()
+    }
+
+    fun switchAdjacentTab(delta: Int) {
+        val wsTabs = _tabs.value.filter { it.workspaceId == _prefs.value.activeWorkspaceId }
+        if (wsTabs.size < 2) return
+        val currentIdx = wsTabs.indexOfFirst { it.id == _activeTabId.value }.coerceAtLeast(0)
+        val nextIdx = (currentIdx + delta).coerceIn(0, wsTabs.lastIndex)
+        if (nextIdx != currentIdx) {
+            switchToTab(wsTabs[nextIdx].id)
+        }
+    }
+
+    fun toggleSplitScreen() {
+        val next = !_splitScreenEnabled.value
+        _splitScreenEnabled.value = next
+        _activePaneIndex.value = 0
+        if (next) {
+            val currentId = _activeTabId.value
+            val candidate = _tabs.value.firstOrNull { it.id != currentId && it.workspaceId == _prefs.value.activeWorkspaceId }
+                ?: createNewTab(switchTo = false)
+            _secondaryTabId.value = candidate.id
+            showToast("Split-screen dual view enabled")
+        } else {
+            showToast("Single view")
+        }
+    }
+
+    fun focusPane(paneIndex: Int) {
+        _activePaneIndex.value = paneIndex.coerceIn(0, 1)
+    }
+
+    fun setSecondaryTab(tabId: String) {
+        _secondaryTabId.value = tabId
+        _activePaneIndex.value = 1
+    }
+
+    fun createNewTab(
+        initialUrl: String = "",
+        isPrivate: Boolean = false,
+        workspaceId: String = _prefs.value.activeWorkspaceId,
+        switchTo: Boolean = true,
+        groupId: String? = null,
+        groupName: String? = null,
+    ): BrowserTab {
+        val resolvedUrl = if (initialUrl.isNotBlank()) BrowserUrlUtils.resolveInput(initialUrl, _prefs.value) else ""
+        val tab = BrowserTab(
+            workspaceId = workspaceId,
+            url = resolvedUrl,
+            title = if (resolvedUrl.isBlank()) (if (isPrivate) "Private Tab" else "Mono Home") else BrowserUrlUtils.formatDisplayUrl(resolvedUrl),
+            isPrivate = isPrivate,
+            groupId = groupId,
+            groupName = groupName,
+            desktopMode = _prefs.value.desktopModeByDefault,
+            sortOrder = _tabs.value.size,
+        )
+        _tabs.update { it + tab }
+        if (switchTo) {
+            if (_splitScreenEnabled.value && _activePaneIndex.value == 1) {
+                _secondaryTabId.value = tab.id
+            } else {
+                _activeTabId.value = tab.id
+            }
+            _destination.value = BrowserDestination.Browser
+        }
+        if (resolvedUrl.isNotBlank()) {
+            val session = webViewPool.getOrCreateSession(tab.id, tab.isPrivate, tab.desktopMode)
+            session.loadUrl(resolvedUrl)
+        }
+        if (!isPrivate) {
+            viewModelScope.launch(Dispatchers.IO) { db.savedTabDao().upsert(tab.toSavedEntity()) }
+        }
+        return tab
+    }
+
+    fun switchToTab(tabId: String) {
+        val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (target.workspaceId != _prefs.value.activeWorkspaceId) {
+            viewModelScope.launch { prefsStore.setActiveWorkspaceId(target.workspaceId) }
+        }
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(lastAccessedAt = System.currentTimeMillis()) else it }
+        }
+        if (_splitScreenEnabled.value && _activePaneIndex.value == 1) {
+            _secondaryTabId.value = tabId
+        } else {
+            _activeTabId.value = tabId
+        }
+        _findBarVisible.value = false
+        _destination.value = BrowserDestination.Browser
+        persistTabIfNormal(tabId)
+    }
+
+    fun closeTab(tabId: String) {
+        val closing = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        webViewPool.destroySession(tabId)
+        adBlockEngine.resetTabStats(tabId)
+
+        if (!closing.isPrivate && closing.url.isNotBlank()) {
+            _closedTabs.update { list ->
+                (listOf(ClosedTabRecord(closing.workspaceId, closing.url, closing.title, closing.groupId, closing.groupName)) + list).take(15)
+            }
+        }
+
+        val remaining = _tabs.value.filterNot { it.id == tabId }
+        if (remaining.isEmpty()) {
+            val replacement = BrowserTab(
+                workspaceId = _prefs.value.activeWorkspaceId,
+                url = "",
+                title = "Mono Home",
+                desktopMode = _prefs.value.desktopModeByDefault,
+            )
+            _tabs.value = listOf(replacement)
+            _activeTabId.value = replacement.id
+            _secondaryTabId.value = null
+            _splitScreenEnabled.value = false
+            viewModelScope.launch(Dispatchers.IO) {
+                db.savedTabDao().deleteById(tabId)
+                db.savedTabDao().upsert(replacement.toSavedEntity())
+            }
+        } else {
+            _tabs.value = remaining
+            if (_activeTabId.value == tabId) {
+                val sameWs = remaining.filter { it.workspaceId == _prefs.value.activeWorkspaceId }
+                _activeTabId.value = (sameWs.maxByOrNull { it.lastAccessedAt } ?: remaining.last()).id
+            }
+            if (_secondaryTabId.value == tabId) {
+                _secondaryTabId.value = remaining.firstOrNull { it.id != _activeTabId.value }?.id
+                if (_secondaryTabId.value == null) _splitScreenEnabled.value = false
+            }
+            viewModelScope.launch(Dispatchers.IO) { db.savedTabDao().deleteById(tabId) }
+        }
+    }
+
+    fun closeAllTabsInWorkspace(workspaceId: String, privateOnly: Boolean? = null) {
+        val toClose = _tabs.value.filter {
+            it.workspaceId == workspaceId && (privateOnly == null || it.isPrivate == privateOnly)
+        }
+        toClose.forEach { tab ->
+            webViewPool.destroySession(tab.id)
+            if (!tab.isPrivate && tab.url.isNotBlank()) {
+                _closedTabs.update { (listOf(ClosedTabRecord(tab.workspaceId, tab.url, tab.title, tab.groupId, tab.groupName)) + it).take(15) }
+            }
+        }
+        val remaining = _tabs.value.filterNot { it in toClose }
+        if (remaining.none { it.workspaceId == workspaceId && !it.isPrivate }) {
+            val fresh = BrowserTab(
+                workspaceId = workspaceId,
+                url = "",
+                title = "Mono Home",
+                desktopMode = _prefs.value.desktopModeByDefault,
+            )
+            _tabs.value = remaining + fresh
+            _activeTabId.value = fresh.id
+            viewModelScope.launch(Dispatchers.IO) {
+                toClose.forEach { db.savedTabDao().deleteById(it.id) }
+                db.savedTabDao().upsert(fresh.toSavedEntity())
+            }
+        } else {
+            _tabs.value = remaining
+            if (_activeTabId.value in toClose.map { it.id }) {
+                _activeTabId.value = remaining.firstOrNull { it.workspaceId == workspaceId }?.id ?: remaining.first().id
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                toClose.forEach { db.savedTabDao().deleteById(it.id) }
+            }
+        }
+    }
+
+    fun burnSession() {
+        viewModelScope.launch {
+            webViewPool.destroyAll()
+            webViewPool.clearAllBrowsingData(clearCookies = true, clearCache = true)
+            withContext(Dispatchers.IO) {
+                db.savedTabDao().clearAll()
+                db.historyDao().clearAll()
+            }
+            _closedTabs.value = emptyList()
+            _splitScreenEnabled.value = false
+            _secondaryTabId.value = null
+            _activePaneIndex.value = 0
+            val cleanTab = BrowserTab(
+                workspaceId = _prefs.value.activeWorkspaceId,
+                url = "",
+                title = "Mono Home",
+                desktopMode = _prefs.value.desktopModeByDefault,
+            )
+            _tabs.value = listOf(cleanTab)
+            _activeTabId.value = cleanTab.id
+            _destination.value = BrowserDestination.Browser
+            withContext(Dispatchers.IO) { db.savedTabDao().upsert(cleanTab.toSavedEntity()) }
+            showToast("Session burned · Cookies, cache, tabs & history wiped")
+        }
+    }
+
+    fun handleAutoWipeOnExit() {
+        if (!_prefs.value.autoWipeOnExit) return
+        webViewPool.clearAllBrowsingData(clearCookies = true, clearCache = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.historyDao().clearAll()
+        }
+    }
+
+    fun restoreRecentlyClosedTab() {
+        val record = _closedTabs.value.firstOrNull() ?: return
+        _closedTabs.update { it.drop(1) }
+        createNewTab(
+            initialUrl = record.url,
+            isPrivate = false,
+            workspaceId = record.workspaceId,
+            switchTo = true,
+            groupId = record.groupId,
+            groupName = record.groupName,
+        )
+    }
+
+    fun togglePinTab(tabId: String) {
+        _tabs.update { list -> list.map { if (it.id == tabId) it.copy(isPinned = !it.isPinned) else it } }
+        persistTabIfNormal(tabId)
+    }
+
+    fun assignTabToGroup(tabId: String, groupName: String?) {
+        val clean = groupName?.trim()?.takeIf { it.isNotEmpty() }
+        val groupId = clean?.lowercase()?.replace(" ", "_")
+        _tabs.update { list -> list.map { if (it.id == tabId) it.copy(groupId = groupId, groupName = clean) else it } }
+        persistTabIfNormal(tabId)
+    }
+
+    fun switchWorkspace(workspaceId: String) {
+        viewModelScope.launch {
+            prefsStore.setActiveWorkspaceId(workspaceId)
+            val wsTabs = _tabs.value.filter { it.workspaceId == workspaceId }
+            if (wsTabs.isEmpty()) {
+                createNewTab(workspaceId = workspaceId, switchTo = true)
+            } else {
+                val latest = wsTabs.maxByOrNull { it.lastAccessedAt } ?: wsTabs.first()
+                _activeTabId.value = latest.id
+            }
+        }
+    }
+
+    fun createWorkspace(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = "ws_${UUID.randomUUID().toString().take(8)}"
+            val count = db.workspaceDao().getAll().size
+            db.workspaceDao().upsert(
+                WorkspaceEntity(id = id, name = clean, iconName = "folder", sortOrder = count, isDefault = false)
+            )
+            withContext(Dispatchers.Main) { switchWorkspace(id) }
+        }
+    }
+
+    fun deleteWorkspace(workspace: WorkspaceEntity) {
+        if (workspace.isDefault) return
+        viewModelScope.launch {
+            val tabsToRemove = _tabs.value.filter { it.workspaceId == workspace.id }
+            tabsToRemove.forEach { webViewPool.destroySession(it.id) }
+            _tabs.update { it.filterNot { tab -> tab.workspaceId == workspace.id } }
+            db.savedTabDao().deleteByWorkspace(workspace.id)
+            db.workspaceDao().deleteCustom(workspace.id)
+            if (_prefs.value.activeWorkspaceId == workspace.id) {
+                switchWorkspace("personal")
+            }
+        }
+    }
+
+    fun addWorkspaceRule(domainPattern: String, workspaceId: String) {
+        val clean = domainPattern.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.workspaceRuleDao().upsert(WorkspaceRuleEntity(domainPattern = clean, workspaceId = workspaceId))
+        }
+    }
+
+    fun deleteWorkspaceRule(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.workspaceRuleDao().deleteById(id) }
+    }
+
+    fun toggleDesktopMode() {
+        val tab = activeTab.value ?: return
+        val next = !tab.desktopMode
+        _tabs.update { list -> list.map { if (it.id == tab.id) it.copy(desktopMode = next) else it } }
+        webViewPool.getSession(tab.id)?.setDesktopMode(next)
+        persistTabIfNormal(tab.id)
+        showToast(if (next) "Desktop site enabled" else "Mobile site enabled")
+    }
+
+    fun toggleBookmarkForActiveTab() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.bookmarkDao().findByUrl(tab.url)
+            if (existing != null) {
+                db.bookmarkDao().deleteByUrl(tab.url)
+                showToast("Bookmark removed")
+            } else {
+                db.bookmarkDao().upsert(
+                    BookmarkEntity(
+                        url = tab.url,
+                        title = tab.title.ifBlank { BrowserUrlUtils.formatDisplayUrl(tab.url) },
+                    )
+                )
+                showToast("Bookmarked")
+            }
+        }
+    }
+
+    fun exportBookmarksToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val all = db.bookmarkDao().observeAll().first()
+                val html = BookmarkHtmlCodec.exportToHtml(all)
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(html.toByteArray(Charsets.UTF_8))
+                } ?: error("Cannot write destination file")
+                all.size
+            }.onSuccess { count -> showToast("Exported $count bookmarks") }
+                .onFailure { showToast("Export failed: ${it.message}") }
+        }
+    }
+
+    fun importBookmarksFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val html = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Cannot read file")
+                val imported = BookmarkHtmlCodec.importFromHtml(html)
+                imported.forEach { db.bookmarkDao().upsert(it) }
+                imported.size
+            }.onSuccess { count -> showToast("Imported $count bookmarks") }
+                .onFailure { showToast("Import failed: ${it.message}") }
+        }
+    }
+
+    fun saveActivePageOffline() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage || tab.url.isBlank()) return
+        val session = webViewPool.getSession(tab.id) ?: return
+        val dir = File(app.filesDir, "downloads").apply { mkdirs() }
+        val safeName = tab.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(40).ifBlank { "saved_page" }
+        val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}.mhtml")
+
+        session.saveWebArchive(outFile.absolutePath) { savedPath ->
+            if (savedPath != null && File(savedPath).exists()) {
+                val f = File(savedPath)
+                viewModelScope.launch(Dispatchers.IO) {
+                    db.downloadDao().upsert(
+                        DownloadEntity(
+                            id = UUID.randomUUID().toString(),
+                            url = tab.url,
+                            fileName = f.name,
+                            mimeType = "multipart/related",
+                            localPath = f.absolutePath,
+                            totalBytes = f.length(),
+                            downloadedBytes = f.length(),
+                            status = DownloadStatus.COMPLETED.name,
+                        )
+                    )
+                }
+                showToast("Saved offline archive (${f.name})")
+            } else {
+                showToast("Unable to save offline archive")
+            }
+        }
+    }
+
+    fun addShortcut(title: String, rawUrl: String) {
+        val url = BrowserUrlUtils.resolveInput(rawUrl, _prefs.value)
+        if (url.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.bookmarkDao().findByUrl(url)
+            db.bookmarkDao().upsert(
+                BookmarkEntity(
+                    id = existing?.id ?: 0,
+                    url = url,
+                    title = title.trim().ifBlank { BrowserUrlUtils.formatDisplayUrl(url) },
+                    folder = existing?.folder ?: "Shortcuts",
+                    isShortcut = true,
+                )
+            )
+        }
+    }
+
+    fun toggleShortcut(bookmark: BookmarkEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.bookmarkDao().upsert(bookmark.copy(isShortcut = !bookmark.isShortcut))
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.bookmarkDao().deleteById(id) }
+    }
+
+    fun deleteHistoryItem(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.historyDao().deleteById(id) }
+    }
+
+    fun clearBrowsingData(
+        clearHistory: Boolean,
+        clearCookiesAndSiteData: Boolean,
+        clearCache: Boolean,
+        clearPermissions: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (clearHistory) db.historyDao().clearAll()
+            if (clearPermissions) db.sitePermissionDao().clearAll()
+            withContext(Dispatchers.Main) {
+                webViewPool.clearAllBrowsingData(clearCookies = clearCookiesAndSiteData, clearCache = clearCache)
+            }
+            showToast("Selected browsing data cleared")
+        }
+    }
+
+    fun toggleSiteAdBlock(host: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.sitePermissionDao().getByHost(host)
+            val nextEnabled = !(existing?.adBlockEnabled ?: true)
+            db.sitePermissionDao().upsert(
+                (existing ?: SitePermissionEntity(host = host)).copy(
+                    adBlockEnabled = nextEnabled,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            adBlockEngine.setSiteAdBlockEnabled(host, nextEnabled)
+            withContext(Dispatchers.Main) {
+                activeTab.value?.let { webViewPool.getSession(it.id)?.reload() }
+            }
+        }
+    }
+
+    fun toggleSiteThirdPartyCookies(host: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.sitePermissionDao().getByHost(host)
+            val next = !(existing?.thirdPartyCookiesAllowed ?: false)
+            db.sitePermissionDao().upsert(
+                (existing ?: SitePermissionEntity(host = host)).copy(
+                    thirdPartyCookiesAllowed = next,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun toggleSiteJavaScript(host: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.sitePermissionDao().getByHost(host)
+            val next = !(existing?.allowJavaScript ?: true)
+            db.sitePermissionDao().upsert(
+                (existing ?: SitePermissionEntity(host = host)).copy(
+                    allowJavaScript = next,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            withContext(Dispatchers.Main) {
+                activeTab.value?.let {
+                    webViewPool.getSession(it.id)?.applySettings(_prefs.value)
+                    webViewPool.getSession(it.id)?.reload()
+                }
+            }
+        }
+    }
+
+    fun updateSitePermission(
+        host: String,
+        camera: PermissionState? = null,
+        microphone: PermissionState? = null,
+        location: PermissionState? = null,
+    ) {
+        if (host.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.sitePermissionDao().getByHost(host) ?: SitePermissionEntity(host = host)
+            db.sitePermissionDao().upsert(
+                existing.copy(
+                    camera = camera?.name ?: existing.camera,
+                    microphone = microphone?.name ?: existing.microphone,
+                    location = location?.name ?: existing.location,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun deleteSitePermission(host: String) {
+        viewModelScope.launch(Dispatchers.IO) { db.sitePermissionDao().deleteByHost(host) }
+    }
+
+    fun resolvePendingSitePermission(allow: Boolean, rememberChoice: Boolean) {
+        val pending = _pendingPermission.value ?: return
+        _pendingPermission.value = null
+        pending.onResult(allow)
+        if (rememberChoice && pending.host.isNotBlank()) {
+            val state = if (allow) PermissionState.ALLOW else PermissionState.BLOCK
+            viewModelScope.launch(Dispatchers.IO) {
+                val existing = db.sitePermissionDao().getByHost(pending.host) ?: SitePermissionEntity(host = pending.host)
+                var next = existing.copy(updatedAt = System.currentTimeMillis())
+                pending.permissions.forEach { cap ->
+                    next = when (cap) {
+                        SiteCapability.CAMERA -> next.copy(camera = state.name)
+                        SiteCapability.MICROPHONE -> next.copy(microphone = state.name)
+                        SiteCapability.LOCATION -> next.copy(location = state.name)
+                    }
+                }
+                db.sitePermissionDao().upsert(next)
+            }
+        }
+    }
+
+    fun resolveExternalRedirect(allow: Boolean) {
+        val pending = _pendingExternalRedirect.value ?: return
+        _pendingExternalRedirect.value = null
+        if (allow) pending.onAllow()
+    }
+
+    fun onFilePickerResult(uris: Array<Uri>?) {
+        pendingFileCallback?.onReceiveValue(uris)
+        pendingFileCallback = null
+        _pendingFilePickerMimeTypes.value = null
+    }
+
+    fun updateOmniboxQuery(query: String) {
+        val clean = query.trim()
+        if (clean.startsWith(">")) {
+            val needle = clean.removePrefix(">").trim().lowercase()
+            val commands = listOf(
+                OmniboxSuggestion("New Tab", ">new", false, "new"),
+                OmniboxSuggestion("New Private Tab", ">private", false, "private"),
+                OmniboxSuggestion("Toggle Reader Mode", ">reader", false, "reader"),
+                OmniboxSuggestion("Toggle Split-Screen View", ">split", false, "split"),
+                OmniboxSuggestion("Toggle Desktop Site", ">desktop", false, "desktop"),
+                OmniboxSuggestion("Burn Session (Wipe Everything)", ">burn", false, "burn"),
+                OmniboxSuggestion("Open Plugins & Extensions (20)", ">plugins", false, "plugins"),
+                OmniboxSuggestion("Generate Offline QR Code", ">qr", false, "qr"),
+                OmniboxSuggestion("Save Page Offline (MHTML)", ">save", false, "save"),
+                OmniboxSuggestion("Extract Table of Contents", ">toc", false, "toc"),
+                OmniboxSuggestion("Open Bookmarks", ">bookmarks", false, "bookmarks"),
+                OmniboxSuggestion("Open History", ">history", false, "history"),
+                OmniboxSuggestion("Open Downloads", ">downloads", false, "downloads"),
+                OmniboxSuggestion("Open Ad Blocker", ">adblock", false, "adblock"),
+                OmniboxSuggestion("Open Settings", ">settings", false, "settings"),
+            ) + workspaces.value.map { ws ->
+                OmniboxSuggestion("Switch to Workspace: ${ws.name}", ">workspace ${ws.name}", false, "workspace ${ws.name}")
+            }
+            _omniboxSuggestions.value = commands.filter {
+                needle.isEmpty() || it.title.lowercase().contains(needle) || it.url.lowercase().contains(needle)
+            }.take(8)
+            return
+        }
+
+        if (clean.length < 2) {
+            _omniboxSuggestions.value = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val bms = db.bookmarkDao().search(clean).map {
+                OmniboxSuggestion(it.title, it.url, isBookmark = true)
+            }
+            val hist = db.historyDao().search(clean)
+                .filter { h -> bms.none { it.url == h.url } }
+                .map { OmniboxSuggestion(it.title, it.url, isBookmark = false) }
+            _omniboxSuggestions.value = (bms + hist).take(7)
+        }
+    }
+
+    fun openReaderMode() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        val session = webViewPool.getSession(tab.id) ?: return
+        _readerLoading.value = true
+        _readerArticle.value = null
+        _destination.value = BrowserDestination.ReaderMode
+        session.extractReaderArticle { article ->
+            _readerLoading.value = false
+            _readerArticle.value = article
+        }
+    }
+
+    fun openTableOfContents() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        val session = webViewPool.getSession(tab.id) ?: return
+        session.extractTableOfContents { headings ->
+            if (headings.isEmpty()) {
+                showToast("No headings found on this page")
+            } else {
+                _tocHeadings.value = headings
+            }
+        }
+    }
+
+    fun jumpToTocHeading(index: Int) {
+        val tab = activeTab.value ?: return
+        webViewPool.getSession(tab.id)?.scrollToTocIndex(index)
+        _tocHeadings.value = null
+    }
+
+    fun dismissToc() {
+        _tocHeadings.value = null
+    }
+
+    fun openFindInPage() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        _findBarVisible.value = true
+    }
+
+    fun closeFindInPage() {
+        _findBarVisible.value = false
+        activeTab.value?.let { webViewPool.getSession(it.id)?.clearFindInPage() }
+    }
+
+    fun updateFindQuery(query: String) {
+        activeTab.value?.let { webViewPool.getSession(it.id)?.findInPage(query) }
+    }
+
+    fun findNext(forward: Boolean) {
+        activeTab.value?.let { webViewPool.getSession(it.id)?.findNext(forward) }
+    }
+
+    fun copyActiveUrl() {
+        val rawUrl = activeTab.value?.url?.takeIf { it.isNotBlank() } ?: return
+        val clean = if (_prefs.value.stripTrackingParams) {
+            PrivacyUrlSanitizer.stripTrackingParameters(rawUrl)
+        } else {
+            com.example.browser.privacy.CleanUrlResult(rawUrl, 0)
+        }
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("URL", clean.cleanedUrl))
+        showToast(if (clean.strippedCount > 0) "Clean URL copied (${clean.strippedCount} trackers stripped)" else "URL copied")
+    }
+
+    fun shareActiveUrl() {
+        val tab = activeTab.value ?: return
+        if (tab.url.isBlank()) return
+        val cleanUrl = if (_prefs.value.stripTrackingParams) {
+            PrivacyUrlSanitizer.stripTrackingParameters(tab.url).cleanedUrl
+        } else {
+            tab.url
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, tab.title)
+            putExtra(Intent.EXTRA_TEXT, cleanUrl)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        app.startActivity(Intent.createChooser(intent, "Share clean link").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    fun openQrCodeForActiveTab() {
+        val url = activeTab.value?.url?.takeIf { it.isNotBlank() } ?: return
+        _qrCodeUrl.value = PrivacyUrlSanitizer.stripTrackingParameters(url).cleanedUrl
+    }
+
+    fun dismissQrCode() {
+        _qrCodeUrl.value = null
+    }
+
+    fun openActiveUrlExternally() {
+        val tab = activeTab.value ?: return
+        if (tab.url.isBlank()) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(tab.url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }.onFailure { showToast("No external app found for this link") }
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.dataString
+            if (!data.isNullOrBlank() && (data.startsWith("http://") || data.startsWith("https://"))) {
+                viewModelScope.launch {
+                    if (!_isInitialized.value) _isInitialized.first { it }
+                    createNewTab(initialUrl = data, isPrivate = false, switchTo = true)
+                }
+            }
+        }
+    }
+
+    fun updateFilterSubscriptionsNow() {
+        if (_isUpdatingFilters.value) return
+        viewModelScope.launch {
+            _isUpdatingFilters.value = true
+            val res = adBlockEngine.updateAllSubscriptions()
+            _isUpdatingFilters.value = false
+            res.onSuccess { count -> showToast("Updated $count filter list(s)") }
+                .onFailure { showToast("Filter update failed: ${it.message}") }
+        }
+    }
+
+    fun addCustomSubscription(name: String, url: String) {
+        viewModelScope.launch {
+            _isUpdatingFilters.value = true
+            val res = adBlockEngine.addCustomSubscription(name, url)
+            _isUpdatingFilters.value = false
+            res.onSuccess { showToast("Added filter list: ${it.name}") }
+                .onFailure { showToast("Failed to add list: ${it.message}") }
+        }
+    }
+
+    fun restoreDefaultFilters() {
+        viewModelScope.launch {
+            adBlockEngine.restoreDefaultFilters()
+            showToast("Default filters restored")
+        }
+    }
+
+    fun getTabBlockedEvents(tabId: String): List<BlockedEvent> = adBlockEngine.getTabBlockedEvents(tabId)
+    fun getTabBlockedCount(tabId: String): Long = adBlockEngine.getTabBlockedCount(tabId)
+
+    fun navigateTo(dest: BrowserDestination) {
+        _menuSheetOpen.value = false
+        _siteShieldOpen.value = false
+        _destination.value = dest
+    }
+
+    fun setSiteShieldOpen(open: Boolean) { _siteShieldOpen.value = open }
+    fun setMenuSheetOpen(open: Boolean) { _menuSheetOpen.value = open }
+    fun showToast(msg: String) { _toastMessage.value = msg }
+    fun consumeToast() { _toastMessage.value = null }
+
+    // Settings updates
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsStore.setThemeMode(mode) }
+    fun setAddressBarPosition(pos: AddressBarPosition) = viewModelScope.launch { prefsStore.setAddressBarPosition(pos) }
+    fun setTabLayoutMode(mode: TabLayoutMode) = viewModelScope.launch { prefsStore.setTabLayoutMode(mode) }
+    fun setCompactMode(enabled: Boolean) = viewModelScope.launch { prefsStore.setCompactMode(enabled) }
+    fun setShowRecentlyVisited(show: Boolean) = viewModelScope.launch { prefsStore.setShowRecentlyVisited(show) }
+    fun setHomepageBgStyle(style: HomepageBgStyle) = viewModelScope.launch { prefsStore.setHomepageBgStyle(style) }
+    fun setSearchEngine(id: String) = viewModelScope.launch { prefsStore.setSearchEngine(id) }
+    fun setCustomSearchTemplate(template: String) = viewModelScope.launch { prefsStore.setCustomSearchTemplate(template) }
+    fun setAdBlockMaster(enabled: Boolean) = viewModelScope.launch { prefsStore.setAdBlockMaster(enabled) }
+    fun setTrackerProtection(enabled: Boolean) = viewModelScope.launch { prefsStore.setTrackerProtection(enabled) }
+    fun setCosmeticFiltering(enabled: Boolean) = viewModelScope.launch { prefsStore.setCosmeticFiltering(enabled) }
+    fun setHttpsFirst(enabled: Boolean) = viewModelScope.launch { prefsStore.setHttpsFirst(enabled) }
+    fun setBlockThirdPartyCookies(enabled: Boolean) = viewModelScope.launch { prefsStore.setBlockThirdPartyCookies(enabled) }
+    fun setAntiFingerprinting(enabled: Boolean) = viewModelScope.launch { prefsStore.setAntiFingerprinting(enabled) }
+    fun setSendDoNotTrack(enabled: Boolean) = viewModelScope.launch { prefsStore.setSendDoNotTrack(enabled) }
+    fun setStripTrackingParams(enabled: Boolean) = viewModelScope.launch { prefsStore.setStripTrackingParams(enabled) }
+    fun setPopupGuard(enabled: Boolean) = viewModelScope.launch { prefsStore.setPopupGuard(enabled) }
+    fun setRedirectGuard(enabled: Boolean) = viewModelScope.launch { prefsStore.setRedirectGuard(enabled) }
+    fun setAutoWipeOnExit(enabled: Boolean) = viewModelScope.launch { prefsStore.setAutoWipeOnExit(enabled) }
+    fun setJavaScriptEnabled(enabled: Boolean) = viewModelScope.launch { prefsStore.setJavaScriptEnabled(enabled) }
+    fun setDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { prefsStore.setDesktopModeDefault(enabled) }
+    fun setOpenExternalLinks(enabled: Boolean) = viewModelScope.launch { prefsStore.setOpenExternalLinks(enabled) }
+    fun setReaderFontSize(sizeSp: Int) = viewModelScope.launch { prefsStore.setReaderFontSize(sizeSp) }
+    fun setReaderTheme(theme: ReaderThemeMode) = viewModelScope.launch { prefsStore.setReaderTheme(theme) }
+    fun setToolbarOrder(order: List<ToolbarActionItem>) = viewModelScope.launch { prefsStore.setToolbarOrder(order) }
+
+    fun togglePlugin(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.togglePlugin(id, enabled)
+            activeTab.value?.let { if (!it.isHomepage) webViewPool.getSession(it.id)?.reload() }
+        }
+    }
+
+    fun toggleExtension(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.toggleExtension(id, enabled)
+            activeTab.value?.let { if (!it.isHomepage) webViewPool.getSession(it.id)?.reload() }
+        }
+    }
+
+    fun setCustomCssSnippet(css: String) {
+        viewModelScope.launch {
+            prefsStore.setCustomCssSnippet(css)
+            activeTab.value?.let { if (!it.isHomepage) webViewPool.getSession(it.id)?.reload() }
+        }
+    }
+
+    private fun persistTabIfNormal(tabId: String) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (!tab.isPrivate) {
+            viewModelScope.launch(Dispatchers.IO) { db.savedTabDao().upsert(tab.toSavedEntity()) }
+        }
+    }
+
+    override fun onCleared() {
+        webViewPool.destroyAll()
+        super.onCleared()
+    }
+}

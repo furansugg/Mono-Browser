@@ -1,0 +1,197 @@
+name: Build & Publish Mono Browser APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Temurin Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Verify Java Version
+        run: java -version
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Generate Temporary Debug Keystore
+        run: |
+          rm -f debug.keystore
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Extract App Metadata & Rename APK
+        run: |
+          python3 - <<'EOF'
+          import glob, os, re, shutil
+
+          # Extract versionName from app/build.gradle.kts
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle_text = f.read()
+          ver_match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_text)
+          app_version = ver_match.group(1).strip() if ver_match else "1.0"
+
+          # Extract app_name from strings.xml, fallback to settings.gradle.kts
+          raw_name = ""
+          strings_path = "app/src/main/res/values/strings.xml"
+          if os.path.exists(strings_path):
+              with open(strings_path, "r", encoding="utf-8") as f:
+                  strings_text = f.read()
+              m = re.search(r'<string\s+name="app_name"\s*>([^<]+)</string>', strings_text)
+              if m:
+                  raw_name = m.group(1).strip()
+
+          if not raw_name and os.path.exists("settings.gradle.kts"):
+              with open("settings.gradle.kts", "r", encoding="utf-8") as f:
+                  settings_text = f.read()
+              m = re.search(r'rootProject\.name\s*=\s*"([^"]+)"', settings_text)
+              if m:
+                  raw_name = m.group(1).strip()
+
+          app_name = re.sub(r'[^A-Za-z0-9._-]', '', raw_name) or "MonoBrowser"
+
+          apks = sorted(glob.glob("app/build/outputs/apk/debug/*.apk"))
+          if not apks:
+              raise SystemExit("No debug APK found under app/build/outputs/apk/debug/")
+
+          apk_filename = f"{app_name}-v{app_version}.apk"
+          shutil.copy2(apks[0], apk_filename)
+
+          env_file = os.environ["GITHUB_ENV"]
+          with open(env_file, "a", encoding="utf-8") as env:
+              env.write(f"APP_NAME={app_name}\n")
+              env.write(f"APP_VERSION={app_version}\n")
+              env.write(f"APK_FILE={apk_filename}\n")
+
+          print(f"Prepared release artifact: {apk_filename}")
+          EOF
+
+      - name: Generate Categorized Release Notes
+        run: |
+          python3 - <<'EOF'
+          import os, re, subprocess
+
+          def git_out(args):
+              return subprocess.run(["git"] + args, capture_output=True, text=True)
+
+          # Determine commit range since previous tag if one exists
+          tag_res = git_out(["describe", "--tags", "--abbrev=0", "HEAD^"])
+          if tag_res.returncode == 0 and tag_res.stdout.strip():
+              prev_tag = tag_res.stdout.strip()
+              rev_range = f"{prev_tag}..HEAD"
+          else:
+              rev_range = "-n15"
+
+          log_args = ["log", "--no-merges", "--pretty=format:%h %s"]
+          if rev_range == "-n15":
+              log_args.append("-n15")
+          else:
+              log_args.append(rev_range)
+
+          log_res = git_out(log_args)
+          lines = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
+
+          features, improvements, fixes = [], [], []
+          for line in lines:
+              parts = line.split(" ", 1)
+              sha = parts[0]
+              msg = parts[1] if len(parts) > 1 else parts[0]
+              lower = msg.lower()
+              entry = f"- {msg} (`{sha}`)"
+
+              if re.search(r'^(fix|bug|hotfix|patch)\b|\b(fix|fixed|bug|crash|resolve|resolved|stability)\b', lower):
+                  fixes.append(entry)
+              elif re.search(r'^(perf|refactor|chore|docs|style|ci|build|update)\b|\b(improve|improved|optimization|optimize|performance|clean|refactor|enhance|upgrade)\b', lower):
+                  improvements.append(entry)
+              else:
+                  features.append(entry)
+
+          app_name = os.environ.get("APP_NAME", "MonoBrowser")
+          app_version = os.environ.get("APP_VERSION", "1.0")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          commit_sha = os.environ.get("GITHUB_SHA", "")
+          apk_file = os.environ.get("APK_FILE", f"{app_name}-v{app_version}.apk")
+
+          sections = [
+              f"[![Open Source](https://img.shields.io/badge/Open%20Source-Apache%202.0-101010?style=flat-square)](https://github.com/{repo})",
+              "",
+              f"Download **{apk_file}** from the **Assets** section below.",
+              "",
+          ]
+
+          if features:
+              sections.append("### ✨ What's New / New Features")
+              sections.extend(features)
+              sections.append("")
+
+          if improvements:
+              sections.append("### ⚡ Improvements & Performance")
+              sections.extend(improvements)
+              sections.append("")
+
+          if fixes:
+              sections.append("### 🐛 Bug Fixes & Stability")
+              sections.extend(fixes)
+              sections.append("")
+
+          if not features and not improvements and not fixes:
+              sections.append("### ✨ What's New / New Features")
+              sections.append(f"- Automated public release build of {app_name} v{app_version}.")
+              sections.append("")
+
+          sections.append(f"**Target Commit:** `{commit_sha}`")
+
+          with open("release_notes.md", "w", encoding="utf-8") as out:
+              out.write("\n".join(sections))
+          EOF
+
+      - name: Upload APK Artifact Backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-v${{ env.APP_VERSION }}
+          path: ${{ env.APK_FILE }}
+
+      - name: Publish Public GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${APP_VERSION}-build-${{ github.run_number }}"
+          TITLE="${APP_NAME} v${APP_VERSION} (Build #${{ github.run_number }})"
+          gh release create "$TAG" "${APK_FILE}" \
+            --title "$TITLE" \
+            --notes-file release_notes.md \
+            --latest
+
+      - name: Clean Up Temporary Keystore
+        if: always()
+        run: rm -f debug.keystore release_notes.md

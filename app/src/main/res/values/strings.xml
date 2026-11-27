@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Mono Browser</string>
+    <string name="tagline">Browse without the clutter.</string>
+    <string name="brand_ecosystem">Mono Ecosystem</string>
+</resources>

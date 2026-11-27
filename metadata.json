@@ -1,0 +1,6 @@
+{
+  "name": "Mono Browser",
+  "description": "Lightweight, minimalist, privacy-focused Android browser with built-in ad and tracker blocking, workspaces, vertical tabs, reader mode, and download manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

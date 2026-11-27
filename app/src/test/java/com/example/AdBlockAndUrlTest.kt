@@ -1,0 +1,108 @@
+package com.example
+
+import com.example.browser.adblock.DefaultFilterLists
+import com.example.browser.adblock.EasyListRuleParser
+import com.example.browser.adblock.FilterCategory
+import com.example.browser.adblock.ParsedFilterLine
+import com.example.browser.adblock.ResourceType
+import com.example.browser.bookmarks.BookmarkHtmlCodec
+import com.example.browser.downloads.formatByteCount
+import com.example.browser.extensions.AddonKind
+import com.example.browser.extensions.MonoAddonRegistry
+import com.example.browser.privacy.PrivacyUrlSanitizer
+import com.example.browser.storage.BookmarkEntity
+import com.example.browser.storage.SearchEnginePreset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdBlockAndUrlTest {
+
+    @Test
+    fun `easylist parser parses domain anchors exceptions options and cosmetic rules`() {
+        val network = EasyListRuleParser.parseLine("||doubleclick.net^", FilterCategory.AD)
+        assertTrue(network is ParsedFilterLine.Network)
+        assertEquals("doubleclick.net", (network as ParsedFilterLine.Network).rule.domainAnchor)
+
+        val thirdParty = EasyListRuleParser.parseLine("||pubmatic.com^\$third-party", FilterCategory.AD)
+        assertTrue((thirdParty as ParsedFilterLine.Network).rule.thirdPartyOnly)
+
+        val scriptRule = EasyListRuleParser.parseLine("/analytics.js\$script", FilterCategory.TRACKER)
+        assertTrue(ResourceType.SCRIPT in (scriptRule as ParsedFilterLine.Network).rule.resourceTypes)
+
+        val exception = EasyListRuleParser.parseLine("@@||trusted.example.com^", FilterCategory.AD)
+        assertTrue((exception as ParsedFilterLine.Network).rule.isException)
+
+        val cosmetic = EasyListRuleParser.parseLine("##.sponsored-banner", FilterCategory.AD)
+        assertTrue(cosmetic is ParsedFilterLine.Cosmetic)
+        assertEquals(".sponsored-banner", (cosmetic as ParsedFilterLine.Cosmetic).rule.selector)
+
+        val comment = EasyListRuleParser.parseLine("! EasyList comment", FilterCategory.AD)
+        assertEquals(ParsedFilterLine.Ignore, comment)
+    }
+
+    @Test
+    fun `built in filter lists parse cleanly with substantial coverage`() {
+        val parsedAds = DefaultFilterLists.EASYLIST_RULES.count {
+            EasyListRuleParser.parseLine(it, FilterCategory.AD) is ParsedFilterLine.Network
+        }
+        val parsedTrackers = DefaultFilterLists.EASYPRIVACY_RULES.count {
+            EasyListRuleParser.parseLine(it, FilterCategory.TRACKER) is ParsedFilterLine.Network
+        }
+        val parsedCosmetics = DefaultFilterLists.COSMETIC_RULES.count {
+            EasyListRuleParser.parseLine(it, FilterCategory.AD) is ParsedFilterLine.Cosmetic
+        }
+        assertTrue(parsedAds >= 100)
+        assertTrue(parsedTrackers >= 90)
+        assertTrue(parsedCosmetics >= 20)
+    }
+
+    @Test
+    fun `download byte formatter and search presets behave accurately`() {
+        assertEquals("512 B", formatByteCount(512L))
+        assertEquals("1.5 KB", formatByteCount(1536L))
+        assertEquals("2.0 MB", formatByteCount(2L * 1024L * 1024L))
+        assertEquals(SearchEnginePreset.DUCKDUCKGO, SearchEnginePreset.fromId("duckduckgo"))
+        assertEquals(SearchEnginePreset.BRAVE, SearchEnginePreset.fromId("brave"))
+    }
+
+    @Test
+    fun `url sanitizer strips tracking parameters and unwraps redirects`() {
+        val dirty = "https://example.com/article?id=42&utm_source=news&utm_medium=email&fbclid=abc123&gclid=xyz"
+        val cleaned = PrivacyUrlSanitizer.stripTrackingParameters(dirty)
+        assertEquals("https://example.com/article?id=42", cleaned.cleanedUrl)
+        assertEquals(4, cleaned.strippedCount)
+
+        val wrapped = "https://www.google.com/url?q=https%3A%2F%2Fmonobrowser.org%2Fdocs&sa=U"
+        assertEquals("https://monobrowser.org/docs", PrivacyUrlSanitizer.unwrapRedirectAndAmp(wrapped))
+
+        val amp = "https://example.com/story/amp/"
+        assertEquals("https://example.com/story", PrivacyUrlSanitizer.unwrapRedirectAndAmp(amp))
+    }
+
+    @Test
+    fun `bookmark html codec roundtrips netscape html bookmarks`() {
+        val original = listOf(
+            BookmarkEntity(url = "https://duckduckgo.com", title = "DuckDuckGo & Search", createdAt = 1700000000000L),
+            BookmarkEntity(url = "https://github.com/mono", title = "Mono <Repo>", createdAt = 1700000005000L),
+        )
+        val html = BookmarkHtmlCodec.exportToHtml(original)
+        val imported = BookmarkHtmlCodec.importFromHtml(html)
+        assertEquals(2, imported.size)
+        assertEquals("https://duckduckgo.com", imported[0].url)
+        assertEquals("DuckDuckGo & Search", imported[0].title)
+        assertEquals("https://github.com/mono", imported[1].url)
+        assertEquals("Mono <Repo>", imported[1].title)
+    }
+
+    @Test
+    fun `mono addon registry exposes exactly 10 plugins and 10 extensions with unique ids`() {
+        assertEquals(10, MonoAddonRegistry.PLUGINS.size)
+        assertEquals(10, MonoAddonRegistry.EXTENSIONS.size)
+        assertTrue(MonoAddonRegistry.PLUGINS.all { it.kind == AddonKind.PLUGIN && it.permissions.isNotEmpty() })
+        assertTrue(MonoAddonRegistry.EXTENSIONS.all { it.kind == AddonKind.EXTENSION && it.permissions.isNotEmpty() })
+
+        val allIds = (MonoAddonRegistry.PLUGINS + MonoAddonRegistry.EXTENSIONS).map { it.id }
+        assertEquals(20, allIds.toSet().size)
+    }
+}
