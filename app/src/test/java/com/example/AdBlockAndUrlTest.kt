@@ -157,5 +157,20 @@ class AdBlockAndUrlTest {
         assertTrue(billyList.all { it.profileId == "prof_billy" })
         assertNotEquals(defaultList.map { it.id }.toSet(), billyList.map { it.id }.toSet())
     }
+
+    @Test
+    fun `user agent sanitizer removes webview markers for sign in compatibility`() {
+        val rawWebViewUa =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
+        val clean = com.example.browser.engine.ChromiumWebViewSession.sanitizeMobileUserAgent(rawWebViewUa)
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36",
+            clean,
+        )
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Safari/537.36",
+            com.example.browser.engine.ChromiumWebViewSession.buildDesktopUserAgent(clean),
+        )
+    }
 }
 

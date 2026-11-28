@@ -19,6 +19,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -90,8 +91,22 @@ class ChromiumWebViewPool(
     fun areThirdPartyCookiesAllowedForHost(host: String): Boolean {
         if (!getPrefs().blockThirdPartyCookies) return true
         if (host.isBlank()) return false
-        return siteCookiesCache[host.lowercase()] ?: false
+        val lower = host.lowercase()
+        siteCookiesCache[lower]?.let { return it }
+        return isAuthIdentityHost(lower)
     }
+
+    private fun isAuthIdentityHost(host: String): Boolean =
+        host == "accounts.google.com" ||
+            host.endsWith(".accounts.google.com") ||
+            host == "accounts.youtube.com" ||
+            host == "myaccount.google.com" ||
+            host == "ogs.google.com" ||
+            host == "login.microsoftonline.com" ||
+            host == "login.live.com" ||
+            host == "appleid.apple.com" ||
+            host.endsWith(".auth0.com") ||
+            host.endsWith(".okta.com")
 
     fun getOrCreateSession(
         tabId: String,
@@ -195,9 +210,8 @@ class ChromiumWebViewSession(
 
     val webView: WebView = WebView(context)
     private var desktopMode: Boolean = initialDesktopMode
-    private val defaultUserAgent: String = WebSettings.getDefaultUserAgent(context)
-    private val desktopUserAgent =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private val defaultUserAgent: String = sanitizeMobileUserAgent(WebSettings.getDefaultUserAgent(context))
+    private val desktopUserAgent: String = buildDesktopUserAgent(defaultUserAgent)
 
     private val httpsFallbackTried = ConcurrentHashMap<String, Boolean>()
     @Volatile
@@ -257,6 +271,12 @@ class ChromiumWebViewSession(
                 }
             }
 
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                runCatching {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                }
+            }
+
             setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
                 if (isDoneCounting) {
                     onStateUpdate {
@@ -313,7 +333,7 @@ class ChromiumWebViewSession(
                                 }
                             }
 
-                            if (prefs.stripTrackingParams) {
+                            if (prefs.stripTrackingParams && !isAuthUrl(targetUrl)) {
                                 val sanitized = PrivacyUrlSanitizer.stripTrackingParameters(targetUrl)
                                 if (sanitized.strippedCount > 0) {
                                     targetUrl = sanitized.cleanedUrl
@@ -582,6 +602,42 @@ class ChromiumWebViewSession(
                     }
                     if (!extra.isNullOrBlank()) {
                         onOpenInNewTab(extra)
+                        return false
+                    }
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                    if (transport != null) {
+                        val dispatched = java.util.concurrent.atomic.AtomicBoolean(false)
+                        val tempWebView = WebView(context)
+                        tempWebView.webViewClient = object : WebViewClient() {
+                            private fun forwardOnce(targetUrl: String?) {
+                                if (!targetUrl.isNullOrBlank() && dispatched.compareAndSet(false, true)) {
+                                    onOpenInNewTab(targetUrl)
+                                    tempWebView.post {
+                                        tempWebView.stopLoading()
+                                        tempWebView.destroy()
+                                    }
+                                }
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                v: WebView?,
+                                req: WebResourceRequest?,
+                            ): Boolean {
+                                forwardOnce(req?.url?.toString())
+                                return true
+                            }
+
+                            override fun onPageStarted(
+                                v: WebView?,
+                                url: String?,
+                                favicon: Bitmap?,
+                            ) {
+                                forwardOnce(url)
+                            }
+                        }
+                        transport.webView = tempWebView
+                        resultMsg.sendToTarget()
+                        return true
                     }
                     return false
                 }
@@ -617,6 +673,7 @@ class ChromiumWebViewSession(
             useWideViewPort = true
             loadWithOverviewMode = true
         }
+        applyClientHintsMetadata(enabled)
         onStateUpdate { it.copy(desktopMode = enabled) }
         if (!webView.url.isNullOrBlank()) webView.reload()
     }
@@ -734,6 +791,7 @@ class ChromiumWebViewSession(
         val host = currentMainHost.ifBlank { BrowserUrlUtils.extractHost(webView.url.orEmpty()) }
         webView.settings.javaScriptEnabled = pool.isJavaScriptAllowedForHost(host)
         webView.settings.userAgentString = if (desktopMode) desktopUserAgent else defaultUserAgent
+        applyClientHintsMetadata(desktopMode)
         webView.settings.mediaPlaybackRequiresUserGesture =
             "plugin_autoplay_blocker" in prefs.enabledPluginIds || true
         webView.settings.mixedContentMode = if ("plugin_strict_mixed_content" in prefs.enabledPluginIds) {
@@ -752,6 +810,38 @@ class ChromiumWebViewSession(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             val allowDarkening = prefs.themeMode == ThemeMode.DARK
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, allowDarkening)
+        }
+    }
+
+    private fun applyClientHintsMetadata(isDesktop: Boolean) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        runCatching {
+            val fullVersion = extractChromeFullVersion(defaultUserAgent)
+            val majorVersion = fullVersion.substringBefore('.').ifBlank { "131" }
+            val brands = listOf(
+                UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Google Chrome")
+                    .setMajorVersion(majorVersion)
+                    .setFullVersion(fullVersion)
+                    .build(),
+                UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Chromium")
+                    .setMajorVersion(majorVersion)
+                    .setFullVersion(fullVersion)
+                    .build(),
+                UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Not_A Brand")
+                    .setMajorVersion("24")
+                    .setFullVersion("24.0.0.0")
+                    .build(),
+            )
+            val metadata = UserAgentMetadata.Builder()
+                .setBrandVersionList(brands)
+                .setFullVersion(fullVersion)
+                .setPlatform(if (isDesktop) "Linux" else "Android")
+                .setMobile(!isDesktop)
+                .build()
+            WebSettingsCompat.setUserAgentMetadata(webView.settings, metadata)
         }
     }
 
@@ -812,5 +902,39 @@ class ChromiumWebViewSession(
     private fun isLocalHost(host: String): Boolean {
         val clean = host.lowercase()
         return clean == "localhost" || clean.startsWith("127.0.0.1") || clean.startsWith("10.") || clean.startsWith("192.168.")
+    }
+
+    private fun isAuthUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("accounts.google.") ||
+            lower.contains("/oauth") ||
+            lower.contains("/signin") ||
+            lower.contains("login.microsoftonline.") ||
+            lower.contains("appleid.apple.com")
+    }
+
+    companion object {
+        internal fun sanitizeMobileUserAgent(raw: String): String {
+            val withoutWv = raw
+                .replace(Regex(";\\s*wv\\b", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\bVersion/\\S+\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            return if (withoutWv.contains("Chrome/", ignoreCase = true)) {
+                withoutWv
+            } else {
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            }
+        }
+
+        internal fun extractChromeFullVersion(userAgent: String): String {
+            val match = Regex("Chrome/([0-9]+(?:\\.[0-9]+)*)").find(userAgent)
+            return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "131.0.0.0"
+        }
+
+        internal fun buildDesktopUserAgent(mobileUa: String): String {
+            val version = extractChromeFullVersion(mobileUa)
+            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$version Safari/537.36"
+        }
     }
 }

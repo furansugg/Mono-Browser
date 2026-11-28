@@ -1,5 +1,11 @@
 # Changelog
 
+## Mono Browser 1.11
+### 🐛 Bug Fixes
+- Fixed Google Sign-In and third-party OAuth login compatibility ("This browser or app may not be secure") by removing WebView markers from the User-Agent and Client Hints, suppressing the `X-Requested-With` package header, preserving OAuth sign-in cookies/parameters, and properly opening `window.open` login popups.
+
+---
+
 ## Mono Browser 1.1
 ### ✨ New Features & Customization Update
 - **Multiple Browser Profiles**:

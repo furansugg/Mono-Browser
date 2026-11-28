@@ -1,10 +1,10 @@
 <div align="center">
 
-# 📱 Mono Browser 1.1
+# 📱 Mono Browser 1.11
 
 **Browse without the clutter.**
 
-[![Version](https://img.shields.io/badge/Version-1.1-FFFFFF?style=for-the-badge&labelColor=101010)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.11-FFFFFF?style=for-the-badge&labelColor=101010)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B-101010?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![License](https://img.shields.io/badge/License-Apache%202.0-222222?style=for-the-badge)](LICENSE)
 [![Built With](https://img.shields.io/badge/Jetpack%20Compose-Material%203-292929?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
@@ -14,9 +14,11 @@
 
 ---
 
-## 🆕 What's New in Mono Browser 1.1
+## 🆕 What's New in Mono Browser 1.11
 
-Update **1.1** expands Mono Browser with true multi-profile isolation, installable home-screen web apps, layout-preserving page translation, and full per-profile visual customization:
+- **🐛 Bug Fixes (v1.11)** — Fixed Google Sign-In and third-party OAuth login compatibility (`"This browser or app may not be secure"`), sign-in session cookies, and `window.open` login popup handling.
+
+### Included from Update 1.1:
 
 - **👤 Multiple Browser Profiles** — Create unlimited independent profiles with custom names and avatars or personal photos. Each profile maintains its own isolated search engine, browsing history, bookmarks, cookies & website sessions, tabs, workspaces, site permissions, and theme settings.
 - **📲 Web App Installer** — Pin websites directly to the Android home screen as app-like shortcuts with custom names and saved icons, launch them in a clean standalone window, and rename, re-pin, or remove shortcuts from the Web Apps manager.
@@ -123,9 +125,9 @@ All 20 modules are optional, local-only, and scoped with explicit permission tag
 
 ## 📥 Quick Download & Installation
 
-### 1. Download Mono Browser 1.1 APK
+### 1. Download Mono Browser 1.11 APK
 1. Open the **[Releases](../../releases/latest)** page on this GitHub repository.
-2. Under **Assets**, tap the latest APK file (`MonoBrowser-v1.1.apk`) to download it to your Android device.
+2. Under **Assets**, tap the latest APK file (`MonoBrowser-v1.11.apk`) to download it to your Android device.
 
 ### 2. Enable "Install Unknown Apps" on Android
 Because Mono Browser is distributed directly as an open-source APK outside Google Play:
@@ -142,7 +144,7 @@ Because Mono Browser is distributed directly as an open-source APK outside Googl
 
 | Component | Details |
 | :--- | :--- |
-| **Current Version** | **Mono Browser 1.1** (`versionCode 2`, `versionName "1.1"`) |
+| **Current Version** | **Mono Browser 1.11** (`versionCode 3`, `versionName "1.11"`) |
 | **Minimum Android** | Android 7.0 Nougat (API 24) |
 | **Target / Compile SDK** | Android 16 (API 36) |
 | **Language** | Kotlin |
