@@ -25,6 +25,29 @@ Designed around a crisp monochrome palette (`#101010` obsidian dark, `#181818` s
 
 ---
 
+## 📸 Screenshots
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/01-mono-home.png" alt="Mono Browser — No Bloat Home Screen" width="260" /><br />
+      <sub><b>Minimalist Mono Home</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/02-no-ads-no-trackers.png" alt="Mono Browser — No Ads, No Trackers" width="260" /><br />
+      <sub><b>No Ads, No Trackers</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/03-plugins-extensions.png" alt="Mono Browser — Built-in Plugins & Extensions" width="260" /><br />
+      <sub><b>20 Built-in Plugins & Extensions</b></sub>
+    </td>
+  </tr>
+</table>
+</div>
+
+---
+
 ## ✨ Core Features
 
 ### 🛡️ Built-in Ad & Tracker Blocker
