@@ -2,14 +2,24 @@ package com.example.browser.storage
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.browser.tabs.DefaultWorkspaces
+import com.example.ui.theme.BuiltInMonoThemes
+import com.example.ui.theme.ButtonShapeStyle
+import com.example.ui.theme.IconStyleMode
+import com.example.ui.theme.MonoThemeDefinition
+import com.example.ui.theme.MonoUiConfig
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ToolbarAppearance
+import com.example.ui.theme.UiSpacingDensity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -17,7 +27,20 @@ private val Context.monoDataStore: DataStore<Preferences> by preferencesDataStor
 
 enum class AddressBarPosition { TOP, BOTTOM }
 enum class TabLayoutMode { HORIZONTAL_STRIP, VERTICAL_DRAWER, COMPACT_OVERVIEW }
-enum class HomepageBgStyle { PURE_BLACK, MATTE_GRID, SUBTLE_HORIZON }
+enum class HomepageBgStyle(val label: String) {
+    PURE_BLACK("Solid Color"),
+    MATTE_GRID("Matte Grid"),
+    SUBTLE_HORIZON("2-Color Gradient"),
+    TRI_GRADIENT("3-Color Gradient"),
+    GEOMETRIC_LINES("Geometric Pattern"),
+    MINIMAL_WAVES("Minimal Wallpaper"),
+    GLASSMORPHISM("Glassmorphism"),
+    CUSTOM_IMAGE("Personal Image"),
+}
+enum class BgImageScaleMode(val label: String) {
+    COVER("Cover"),
+    CONTAIN("Contain"),
+}
 enum class ReaderThemeMode { OBSIDIAN, DARK, LIGHT, SEPIA }
 
 enum class SearchEnginePreset(
@@ -79,15 +102,34 @@ enum class ToolbarActionItem(val id: String, val label: String) {
 }
 
 data class BrowserPreferencesState(
+    val activeProfileId: String = "default",
     val onboardingCompleted: Boolean = false,
     val searchEngineId: String = SearchEnginePreset.DUCKDUCKGO.id,
     val customSearchTemplate: String = "https://search.brave.com/search?q=%s",
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val selectedThemeId: String = BuiltInMonoThemes.DEFAULT.id,
+    val customThemes: List<MonoThemeDefinition> = emptyList(),
     val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.HORIZONTAL_STRIP,
     val compactModeEnabled: Boolean = false,
     val showRecentlyVisitedOnHome: Boolean = true,
     val homepageBgStyle: HomepageBgStyle = HomepageBgStyle.MATTE_GRID,
+    val bgImagePath: String? = null,
+    val bgImageScaleMode: BgImageScaleMode = BgImageScaleMode.COVER,
+    val bgImageOffsetX: Float = 0f,
+    val bgImageOffsetY: Float = 0f,
+    val bgBlurDp: Float = 0f,
+    val bgDimAlpha: Float = 0.25f,
+    val bgOpacity: Float = 1.0f,
+    val bgGradColor1: Long = 0xFF101010L,
+    val bgGradColor2: Long = 0xFF262626L,
+    val bgGradColor3: Long = 0xFF3A3A3AL,
+    val toolbarAppearance: ToolbarAppearance = ToolbarAppearance.SOLID,
+    val iconStyle: IconStyleMode = IconStyleMode.MONOCHROME,
+    val uiFontScale: Float = 1.0f,
+    val buttonShape: ButtonShapeStyle = ButtonShapeStyle.ROUNDED,
+    val uiSpacing: UiSpacingDensity = UiSpacingDensity.BALANCED,
+    val transparentPanels: Boolean = false,
     val adBlockMasterEnabled: Boolean = true,
     val trackerProtectionEnabled: Boolean = true,
     val cosmeticFilteringEnabled: Boolean = true,
@@ -104,6 +146,8 @@ data class BrowserPreferencesState(
     val openExternalLinksInMono: Boolean = true,
     val readerFontSizeSp: Int = 18,
     val readerTheme: ReaderThemeMode = ReaderThemeMode.OBSIDIAN,
+    val translateTargetLang: String = "en",
+    val autoTranslateEnabled: Boolean = false,
     val activeWorkspaceId: String = "personal",
     val toolbarOrder: List<ToolbarActionItem> = ToolbarActionItem.entries,
     val enabledPluginIds: Set<String> = emptySet(),
@@ -112,6 +156,25 @@ data class BrowserPreferencesState(
 ) {
     val activeSearchEngine: SearchEnginePreset
         get() = SearchEnginePreset.fromId(searchEngineId)
+
+    val allThemes: List<MonoThemeDefinition>
+        get() = BuiltInMonoThemes.ALL + customThemes
+
+    val activeThemeDefinition: MonoThemeDefinition
+        get() = allThemes.firstOrNull { it.id == selectedThemeId } ?: BuiltInMonoThemes.DEFAULT
+
+    val uiConfig: MonoUiConfig
+        get() = MonoUiConfig(
+            toolbarAppearance = toolbarAppearance,
+            iconStyle = iconStyle,
+            fontScale = uiFontScale,
+            buttonShape = buttonShape,
+            spacingDensity = uiSpacing,
+            transparentPanels = transparentPanels,
+            interfaceTransparency = activeThemeDefinition.interfaceTransparency,
+            cornerRadiusDp = activeThemeDefinition.cornerRadiusDp,
+            blurIntensityDp = activeThemeDefinition.blurIntensityDp,
+        )
 
     fun buildSearchUrl(query: String): String {
         val encoded = android.net.Uri.encode(query.trim())
@@ -130,41 +193,35 @@ data class BrowserPreferencesState(
 
 class MonoPreferences(private val context: Context) {
 
-    private object Keys {
+    private object GlobalKeys {
+        val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
-        val SEARCH_ENGINE_ID = stringPreferencesKey("search_engine_id")
-        val CUSTOM_SEARCH_TEMPLATE = stringPreferencesKey("custom_search_template")
-        val THEME_MODE = stringPreferencesKey("theme_mode")
-        val ADDRESS_BAR_POSITION = stringPreferencesKey("address_bar_position")
-        val TAB_LAYOUT_MODE = stringPreferencesKey("tab_layout_mode")
-        val COMPACT_MODE = booleanPreferencesKey("compact_mode")
-        val SHOW_RECENTLY_VISITED = booleanPreferencesKey("show_recently_visited")
-        val HOMEPAGE_BG_STYLE = stringPreferencesKey("homepage_bg_style")
-        val ADBLOCK_MASTER = booleanPreferencesKey("adblock_master")
-        val TRACKER_PROTECTION = booleanPreferencesKey("tracker_protection")
-        val COSMETIC_FILTERING = booleanPreferencesKey("cosmetic_filtering")
-        val HTTPS_FIRST = booleanPreferencesKey("https_first")
-        val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
-        val ANTI_FINGERPRINTING = booleanPreferencesKey("anti_fingerprinting")
-        val SEND_DNT = booleanPreferencesKey("send_dnt")
-        val STRIP_TRACKING_PARAMS = booleanPreferencesKey("strip_tracking_params")
-        val POPUP_GUARD = booleanPreferencesKey("popup_guard")
-        val REDIRECT_GUARD = booleanPreferencesKey("redirect_guard")
-        val AUTO_WIPE_ON_EXIT = booleanPreferencesKey("auto_wipe_on_exit")
-        val JAVASCRIPT_ENABLED = booleanPreferencesKey("javascript_enabled")
-        val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
-        val OPEN_EXTERNAL_LINKS = booleanPreferencesKey("open_external_links")
-        val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
-        val READER_THEME = stringPreferencesKey("reader_theme")
-        val ACTIVE_WORKSPACE_ID = stringPreferencesKey("active_workspace_id")
-        val TOOLBAR_ORDER = stringPreferencesKey("toolbar_order")
-        val ENABLED_PLUGINS = stringSetPreferencesKey("enabled_plugins")
-        val ENABLED_EXTENSIONS = stringSetPreferencesKey("enabled_extensions")
-        val CUSTOM_CSS_SNIPPET = stringPreferencesKey("custom_css_snippet")
     }
 
+    private fun pStr(profileId: String, name: String) = stringPreferencesKey("prof_${profileId}_$name")
+    private fun pBool(profileId: String, name: String) = booleanPreferencesKey("prof_${profileId}_$name")
+    private fun pInt(profileId: String, name: String) = intPreferencesKey("prof_${profileId}_$name")
+    private fun pFloat(profileId: String, name: String) = floatPreferencesKey("prof_${profileId}_$name")
+    private fun pSet(profileId: String, name: String) = stringSetPreferencesKey("prof_${profileId}_$name")
+
+    private fun Preferences.getStr(profileId: String, name: String): String? =
+        this[pStr(profileId, name)] ?: if (profileId == "default") this[stringPreferencesKey(name)] else null
+
+    private fun Preferences.getBool(profileId: String, name: String): Boolean? =
+        this[pBool(profileId, name)] ?: if (profileId == "default") this[booleanPreferencesKey(name)] else null
+
+    private fun Preferences.getInt(profileId: String, name: String): Int? =
+        this[pInt(profileId, name)] ?: if (profileId == "default") this[intPreferencesKey(name)] else null
+
+    private fun Preferences.getFloat(profileId: String, name: String): Float? =
+        this[pFloat(profileId, name)] ?: if (profileId == "default") this[floatPreferencesKey(name)] else null
+
+    private fun Preferences.getSet(profileId: String, name: String): Set<String>? =
+        this[pSet(profileId, name)] ?: if (profileId == "default") this[stringSetPreferencesKey(name)] else null
+
     val preferencesFlow: Flow<BrowserPreferencesState> = context.monoDataStore.data.map { prefs ->
-        val toolbarRaw = prefs[Keys.TOOLBAR_ORDER]
+        val pid = prefs[GlobalKeys.ACTIVE_PROFILE_ID] ?: "default"
+        val toolbarRaw = prefs.getStr(pid, "toolbar_order")
         val parsedToolbar = if (toolbarRaw.isNullOrBlank()) {
             ToolbarActionItem.entries
         } else {
@@ -173,85 +230,185 @@ class MonoPreferences(private val context: Context) {
                 .ifEmpty { ToolbarActionItem.entries }
         }
 
+        val customThemes = MonoThemeDefinition.listFromJsonString(prefs.getStr(pid, "custom_themes_json"))
+        val selectedThemeId = prefs.getStr(pid, "selected_theme_id") ?: BuiltInMonoThemes.DEFAULT.id
+
         BrowserPreferencesState(
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            searchEngineId = prefs[Keys.SEARCH_ENGINE_ID] ?: SearchEnginePreset.DUCKDUCKGO.id,
-            customSearchTemplate = prefs[Keys.CUSTOM_SEARCH_TEMPLATE] ?: "https://search.brave.com/search?q=%s",
-            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
-            addressBarPosition = prefs[Keys.ADDRESS_BAR_POSITION]?.let { runCatching { AddressBarPosition.valueOf(it) }.getOrNull() } ?: AddressBarPosition.TOP,
-            tabLayoutMode = prefs[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.HORIZONTAL_STRIP,
-            compactModeEnabled = prefs[Keys.COMPACT_MODE] ?: false,
-            showRecentlyVisitedOnHome = prefs[Keys.SHOW_RECENTLY_VISITED] ?: true,
-            homepageBgStyle = prefs[Keys.HOMEPAGE_BG_STYLE]?.let { runCatching { HomepageBgStyle.valueOf(it) }.getOrNull() } ?: HomepageBgStyle.MATTE_GRID,
-            adBlockMasterEnabled = prefs[Keys.ADBLOCK_MASTER] ?: true,
-            trackerProtectionEnabled = prefs[Keys.TRACKER_PROTECTION] ?: true,
-            cosmeticFilteringEnabled = prefs[Keys.COSMETIC_FILTERING] ?: true,
-            httpsFirstEnabled = prefs[Keys.HTTPS_FIRST] ?: true,
-            blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
-            antiFingerprintingEnabled = prefs[Keys.ANTI_FINGERPRINTING] ?: true,
-            sendDoNotTrack = prefs[Keys.SEND_DNT] ?: true,
-            stripTrackingParams = prefs[Keys.STRIP_TRACKING_PARAMS] ?: true,
-            popupGuardEnabled = prefs[Keys.POPUP_GUARD] ?: true,
-            redirectGuardEnabled = prefs[Keys.REDIRECT_GUARD] ?: true,
-            autoWipeOnExit = prefs[Keys.AUTO_WIPE_ON_EXIT] ?: false,
-            javaScriptEnabled = prefs[Keys.JAVASCRIPT_ENABLED] ?: true,
-            desktopModeByDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
-            openExternalLinksInMono = prefs[Keys.OPEN_EXTERNAL_LINKS] ?: true,
-            readerFontSizeSp = prefs[Keys.READER_FONT_SIZE] ?: 18,
-            readerTheme = prefs[Keys.READER_THEME]?.let { runCatching { ReaderThemeMode.valueOf(it) }.getOrNull() } ?: ReaderThemeMode.OBSIDIAN,
-            activeWorkspaceId = prefs[Keys.ACTIVE_WORKSPACE_ID] ?: "personal",
+            activeProfileId = pid,
+            onboardingCompleted = prefs[GlobalKeys.ONBOARDING_COMPLETED] ?: false,
+            searchEngineId = prefs.getStr(pid, "search_engine_id") ?: SearchEnginePreset.DUCKDUCKGO.id,
+            customSearchTemplate = prefs.getStr(pid, "custom_search_template") ?: "https://search.brave.com/search?q=%s",
+            themeMode = prefs.getStr(pid, "theme_mode")?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
+            selectedThemeId = selectedThemeId,
+            customThemes = customThemes,
+            addressBarPosition = prefs.getStr(pid, "address_bar_position")?.let { runCatching { AddressBarPosition.valueOf(it) }.getOrNull() } ?: AddressBarPosition.TOP,
+            tabLayoutMode = prefs.getStr(pid, "tab_layout_mode")?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.HORIZONTAL_STRIP,
+            compactModeEnabled = prefs.getBool(pid, "compact_mode") ?: false,
+            showRecentlyVisitedOnHome = prefs.getBool(pid, "show_recently_visited") ?: true,
+            homepageBgStyle = prefs.getStr(pid, "homepage_bg_style")?.let { runCatching { HomepageBgStyle.valueOf(it) }.getOrNull() } ?: HomepageBgStyle.MATTE_GRID,
+            bgImagePath = prefs.getStr(pid, "bg_image_path")?.takeIf { it.isNotBlank() },
+            bgImageScaleMode = prefs.getStr(pid, "bg_image_scale")?.let { runCatching { BgImageScaleMode.valueOf(it) }.getOrNull() } ?: BgImageScaleMode.COVER,
+            bgImageOffsetX = prefs.getFloat(pid, "bg_image_offset_x") ?: 0f,
+            bgImageOffsetY = prefs.getFloat(pid, "bg_image_offset_y") ?: 0f,
+            bgBlurDp = prefs.getFloat(pid, "bg_blur_dp") ?: 0f,
+            bgDimAlpha = prefs.getFloat(pid, "bg_dim_alpha") ?: 0.25f,
+            bgOpacity = prefs.getFloat(pid, "bg_opacity") ?: 1.0f,
+            bgGradColor1 = prefs.getStr(pid, "bg_grad_1")?.toLongOrNull() ?: 0xFF101010L,
+            bgGradColor2 = prefs.getStr(pid, "bg_grad_2")?.toLongOrNull() ?: 0xFF262626L,
+            bgGradColor3 = prefs.getStr(pid, "bg_grad_3")?.toLongOrNull() ?: 0xFF3A3A3AL,
+            toolbarAppearance = prefs.getStr(pid, "toolbar_appearance")?.let { runCatching { ToolbarAppearance.valueOf(it) }.getOrNull() } ?: ToolbarAppearance.SOLID,
+            iconStyle = prefs.getStr(pid, "icon_style")?.let { runCatching { IconStyleMode.valueOf(it) }.getOrNull() } ?: IconStyleMode.MONOCHROME,
+            uiFontScale = prefs.getFloat(pid, "ui_font_scale") ?: 1.0f,
+            buttonShape = prefs.getStr(pid, "button_shape")?.let { runCatching { ButtonShapeStyle.valueOf(it) }.getOrNull() } ?: ButtonShapeStyle.ROUNDED,
+            uiSpacing = prefs.getStr(pid, "ui_spacing")?.let { runCatching { UiSpacingDensity.valueOf(it) }.getOrNull() } ?: UiSpacingDensity.BALANCED,
+            transparentPanels = prefs.getBool(pid, "transparent_panels") ?: false,
+            adBlockMasterEnabled = prefs.getBool(pid, "adblock_master") ?: true,
+            trackerProtectionEnabled = prefs.getBool(pid, "tracker_protection") ?: true,
+            cosmeticFilteringEnabled = prefs.getBool(pid, "cosmetic_filtering") ?: true,
+            httpsFirstEnabled = prefs.getBool(pid, "https_first") ?: true,
+            blockThirdPartyCookies = prefs.getBool(pid, "block_third_party_cookies") ?: true,
+            antiFingerprintingEnabled = prefs.getBool(pid, "anti_fingerprinting") ?: true,
+            sendDoNotTrack = prefs.getBool(pid, "send_dnt") ?: true,
+            stripTrackingParams = prefs.getBool(pid, "strip_tracking_params") ?: true,
+            popupGuardEnabled = prefs.getBool(pid, "popup_guard") ?: true,
+            redirectGuardEnabled = prefs.getBool(pid, "redirect_guard") ?: true,
+            autoWipeOnExit = prefs.getBool(pid, "auto_wipe_on_exit") ?: false,
+            javaScriptEnabled = prefs.getBool(pid, "javascript_enabled") ?: true,
+            desktopModeByDefault = prefs.getBool(pid, "desktop_mode_default") ?: false,
+            openExternalLinksInMono = prefs.getBool(pid, "open_external_links") ?: true,
+            readerFontSizeSp = prefs.getInt(pid, "reader_font_size") ?: 18,
+            readerTheme = prefs.getStr(pid, "reader_theme")?.let { runCatching { ReaderThemeMode.valueOf(it) }.getOrNull() } ?: ReaderThemeMode.OBSIDIAN,
+            translateTargetLang = prefs.getStr(pid, "translate_target_lang") ?: "en",
+            autoTranslateEnabled = prefs.getBool(pid, "auto_translate_enabled") ?: false,
+            activeWorkspaceId = prefs.getStr(pid, "active_workspace_id") ?: DefaultWorkspaces.personalIdFor(pid),
             toolbarOrder = parsedToolbar,
-            enabledPluginIds = prefs[Keys.ENABLED_PLUGINS] ?: emptySet(),
-            enabledExtensionIds = prefs[Keys.ENABLED_EXTENSIONS] ?: emptySet(),
-            customCssSnippet = prefs[Keys.CUSTOM_CSS_SNIPPET] ?: "body { line-height: 1.65 !important; }",
+            enabledPluginIds = prefs.getSet(pid, "enabled_plugins") ?: emptySet(),
+            enabledExtensionIds = prefs.getSet(pid, "enabled_extensions") ?: emptySet(),
+            customCssSnippet = prefs.getStr(pid, "custom_css_snippet") ?: "body { line-height: 1.65 !important; }",
         )
     }
 
-    suspend fun setOnboardingCompleted(completed: Boolean) = update { it[Keys.ONBOARDING_COMPLETED] = completed }
-    suspend fun setSearchEngine(id: String) = update { it[Keys.SEARCH_ENGINE_ID] = id }
-    suspend fun setCustomSearchTemplate(template: String) = update { it[Keys.CUSTOM_SEARCH_TEMPLATE] = template }
-    suspend fun setThemeMode(mode: ThemeMode) = update { it[Keys.THEME_MODE] = mode.name }
-    suspend fun setAddressBarPosition(pos: AddressBarPosition) = update { it[Keys.ADDRESS_BAR_POSITION] = pos.name }
-    suspend fun setTabLayoutMode(mode: TabLayoutMode) = update { it[Keys.TAB_LAYOUT_MODE] = mode.name }
-    suspend fun setCompactMode(enabled: Boolean) = update { it[Keys.COMPACT_MODE] = enabled }
-    suspend fun setShowRecentlyVisited(show: Boolean) = update { it[Keys.SHOW_RECENTLY_VISITED] = show }
-    suspend fun setHomepageBgStyle(style: HomepageBgStyle) = update { it[Keys.HOMEPAGE_BG_STYLE] = style.name }
-    suspend fun setAdBlockMaster(enabled: Boolean) = update { it[Keys.ADBLOCK_MASTER] = enabled }
-    suspend fun setTrackerProtection(enabled: Boolean) = update { it[Keys.TRACKER_PROTECTION] = enabled }
-    suspend fun setCosmeticFiltering(enabled: Boolean) = update { it[Keys.COSMETIC_FILTERING] = enabled }
-    suspend fun setHttpsFirst(enabled: Boolean) = update { it[Keys.HTTPS_FIRST] = enabled }
-    suspend fun setBlockThirdPartyCookies(enabled: Boolean) = update { it[Keys.BLOCK_THIRD_PARTY_COOKIES] = enabled }
-    suspend fun setAntiFingerprinting(enabled: Boolean) = update { it[Keys.ANTI_FINGERPRINTING] = enabled }
-    suspend fun setSendDoNotTrack(enabled: Boolean) = update { it[Keys.SEND_DNT] = enabled }
-    suspend fun setStripTrackingParams(enabled: Boolean) = update { it[Keys.STRIP_TRACKING_PARAMS] = enabled }
-    suspend fun setPopupGuard(enabled: Boolean) = update { it[Keys.POPUP_GUARD] = enabled }
-    suspend fun setRedirectGuard(enabled: Boolean) = update { it[Keys.REDIRECT_GUARD] = enabled }
-    suspend fun setAutoWipeOnExit(enabled: Boolean) = update { it[Keys.AUTO_WIPE_ON_EXIT] = enabled }
-    suspend fun setJavaScriptEnabled(enabled: Boolean) = update { it[Keys.JAVASCRIPT_ENABLED] = enabled }
-    suspend fun setDesktopModeDefault(enabled: Boolean) = update { it[Keys.DESKTOP_MODE_DEFAULT] = enabled }
-    suspend fun setOpenExternalLinks(enabled: Boolean) = update { it[Keys.OPEN_EXTERNAL_LINKS] = enabled }
-    suspend fun setReaderFontSize(sizeSp: Int) = update { it[Keys.READER_FONT_SIZE] = sizeSp.coerceIn(14, 28) }
-    suspend fun setReaderTheme(theme: ReaderThemeMode) = update { it[Keys.READER_THEME] = theme.name }
-    suspend fun setActiveWorkspaceId(workspaceId: String) = update { it[Keys.ACTIVE_WORKSPACE_ID] = workspaceId }
-    suspend fun setToolbarOrder(order: List<ToolbarActionItem>) = update {
-        it[Keys.TOOLBAR_ORDER] = order.joinToString(",") { item -> item.id }
+    suspend fun setActiveProfileId(profileId: String) = context.monoDataStore.edit {
+        it[GlobalKeys.ACTIVE_PROFILE_ID] = profileId
     }
 
-    suspend fun togglePlugin(pluginId: String, enabled: Boolean) = update { prefs ->
-        val next = (prefs[Keys.ENABLED_PLUGINS] ?: emptySet()).toMutableSet()
+    suspend fun setOnboardingCompleted(completed: Boolean) = context.monoDataStore.edit {
+        it[GlobalKeys.ONBOARDING_COMPLETED] = completed
+    }
+
+    suspend fun clearProfilePreferences(profileId: String) = context.monoDataStore.edit { prefs ->
+        val prefix = "prof_${profileId}_"
+        val keysToRemove = prefs.asMap().keys.filter { it.name.startsWith(prefix) }
+        keysToRemove.forEach { prefs.remove(it) }
+    }
+
+    suspend fun setSearchEngine(id: String) = updateActive { pid, p -> p[pStr(pid, "search_engine_id")] = id }
+    suspend fun setCustomSearchTemplate(template: String) = updateActive { pid, p -> p[pStr(pid, "custom_search_template")] = template }
+    suspend fun setThemeMode(mode: ThemeMode) = updateActive { pid, p ->
+        p[pStr(pid, "theme_mode")] = mode.name
+        if (mode == ThemeMode.LIGHT && p[pStr(pid, "selected_theme_id")] in listOf(null, "preset_mono_black", "preset_mono_graphite")) {
+            p[pStr(pid, "selected_theme_id")] = "preset_mono_light"
+        } else if (mode == ThemeMode.DARK && p[pStr(pid, "selected_theme_id")] == "preset_mono_light") {
+            p[pStr(pid, "selected_theme_id")] = "preset_mono_black"
+        }
+    }
+
+    suspend fun selectTheme(themeId: String, isDark: Boolean) = updateActive { pid, p ->
+        p[pStr(pid, "selected_theme_id")] = themeId
+        p[pStr(pid, "theme_mode")] = if (isDark) ThemeMode.DARK.name else ThemeMode.LIGHT.name
+    }
+
+    suspend fun saveCustomThemes(themes: List<MonoThemeDefinition>) = updateActive { pid, p ->
+        p[pStr(pid, "custom_themes_json")] = MonoThemeDefinition.listToJsonString(themes)
+    }
+
+    suspend fun setAddressBarPosition(pos: AddressBarPosition) = updateActive { pid, p -> p[pStr(pid, "address_bar_position")] = pos.name }
+    suspend fun setTabLayoutMode(mode: TabLayoutMode) = updateActive { pid, p -> p[pStr(pid, "tab_layout_mode")] = mode.name }
+    suspend fun setCompactMode(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "compact_mode")] = enabled }
+    suspend fun setShowRecentlyVisited(show: Boolean) = updateActive { pid, p -> p[pBool(pid, "show_recently_visited")] = show }
+    suspend fun setHomepageBgStyle(style: HomepageBgStyle) = updateActive { pid, p -> p[pStr(pid, "homepage_bg_style")] = style.name }
+    suspend fun setBgImagePath(path: String?) = updateActive { pid, p ->
+        if (path.isNullOrBlank()) p.remove(pStr(pid, "bg_image_path")) else p[pStr(pid, "bg_image_path")] = path
+    }
+    suspend fun setBgImageScaleMode(mode: BgImageScaleMode) = updateActive { pid, p -> p[pStr(pid, "bg_image_scale")] = mode.name }
+    suspend fun setBgImageOffsets(x: Float, y: Float) = updateActive { pid, p ->
+        p[pFloat(pid, "bg_image_offset_x")] = x.coerceIn(-1f, 1f)
+        p[pFloat(pid, "bg_image_offset_y")] = y.coerceIn(-1f, 1f)
+    }
+    suspend fun setBgBlurDp(blur: Float) = updateActive { pid, p -> p[pFloat(pid, "bg_blur_dp")] = blur.coerceIn(0f, 25f) }
+    suspend fun setBgDimAlpha(dim: Float) = updateActive { pid, p -> p[pFloat(pid, "bg_dim_alpha")] = dim.coerceIn(0f, 0.85f) }
+    suspend fun setBgOpacity(opacity: Float) = updateActive { pid, p -> p[pFloat(pid, "bg_opacity")] = opacity.coerceIn(0.15f, 1f) }
+    suspend fun setBgGradientColors(c1: Long, c2: Long, c3: Long) = updateActive { pid, p ->
+        p[pStr(pid, "bg_grad_1")] = c1.toString()
+        p[pStr(pid, "bg_grad_2")] = c2.toString()
+        p[pStr(pid, "bg_grad_3")] = c3.toString()
+    }
+    suspend fun setToolbarAppearance(mode: ToolbarAppearance) = updateActive { pid, p -> p[pStr(pid, "toolbar_appearance")] = mode.name }
+    suspend fun setIconStyle(mode: IconStyleMode) = updateActive { pid, p -> p[pStr(pid, "icon_style")] = mode.name }
+    suspend fun setUiFontScale(scale: Float) = updateActive { pid, p -> p[pFloat(pid, "ui_font_scale")] = scale.coerceIn(0.85f, 1.3f) }
+    suspend fun setButtonShape(shape: ButtonShapeStyle) = updateActive { pid, p -> p[pStr(pid, "button_shape")] = shape.name }
+    suspend fun setUiSpacing(density: UiSpacingDensity) = updateActive { pid, p -> p[pStr(pid, "ui_spacing")] = density.name }
+    suspend fun setTransparentPanels(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "transparent_panels")] = enabled }
+
+    suspend fun resetAppearanceToDefault() = updateActive { pid, p ->
+        p[pStr(pid, "selected_theme_id")] = BuiltInMonoThemes.DEFAULT.id
+        p[pStr(pid, "theme_mode")] = ThemeMode.DARK.name
+        p[pStr(pid, "homepage_bg_style")] = HomepageBgStyle.MATTE_GRID.name
+        p.remove(pStr(pid, "bg_image_path"))
+        p[pFloat(pid, "bg_blur_dp")] = 0f
+        p[pFloat(pid, "bg_dim_alpha")] = 0.25f
+        p[pFloat(pid, "bg_opacity")] = 1.0f
+        p[pFloat(pid, "bg_image_offset_x")] = 0f
+        p[pFloat(pid, "bg_image_offset_y")] = 0f
+        p[pStr(pid, "toolbar_appearance")] = ToolbarAppearance.SOLID.name
+        p[pStr(pid, "icon_style")] = IconStyleMode.MONOCHROME.name
+        p[pFloat(pid, "ui_font_scale")] = 1.0f
+        p[pStr(pid, "button_shape")] = ButtonShapeStyle.ROUNDED.name
+        p[pStr(pid, "ui_spacing")] = UiSpacingDensity.BALANCED.name
+        p[pBool(pid, "transparent_panels")] = false
+    }
+
+    suspend fun setAdBlockMaster(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "adblock_master")] = enabled }
+    suspend fun setTrackerProtection(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "tracker_protection")] = enabled }
+    suspend fun setCosmeticFiltering(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "cosmetic_filtering")] = enabled }
+    suspend fun setHttpsFirst(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "https_first")] = enabled }
+    suspend fun setBlockThirdPartyCookies(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "block_third_party_cookies")] = enabled }
+    suspend fun setAntiFingerprinting(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "anti_fingerprinting")] = enabled }
+    suspend fun setSendDoNotTrack(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "send_dnt")] = enabled }
+    suspend fun setStripTrackingParams(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "strip_tracking_params")] = enabled }
+    suspend fun setPopupGuard(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "popup_guard")] = enabled }
+    suspend fun setRedirectGuard(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "redirect_guard")] = enabled }
+    suspend fun setAutoWipeOnExit(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "auto_wipe_on_exit")] = enabled }
+    suspend fun setJavaScriptEnabled(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "javascript_enabled")] = enabled }
+    suspend fun setDesktopModeDefault(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "desktop_mode_default")] = enabled }
+    suspend fun setOpenExternalLinks(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "open_external_links")] = enabled }
+    suspend fun setReaderFontSize(sizeSp: Int) = updateActive { pid, p -> p[pInt(pid, "reader_font_size")] = sizeSp.coerceIn(14, 28) }
+    suspend fun setReaderTheme(theme: ReaderThemeMode) = updateActive { pid, p -> p[pStr(pid, "reader_theme")] = theme.name }
+    suspend fun setTranslateTargetLang(langCode: String) = updateActive { pid, p -> p[pStr(pid, "translate_target_lang")] = langCode }
+    suspend fun setAutoTranslateEnabled(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "auto_translate_enabled")] = enabled }
+    suspend fun setActiveWorkspaceId(workspaceId: String) = updateActive { pid, p -> p[pStr(pid, "active_workspace_id")] = workspaceId }
+    suspend fun setToolbarOrder(order: List<ToolbarActionItem>) = updateActive { pid, p ->
+        p[pStr(pid, "toolbar_order")] = order.joinToString(",") { item -> item.id }
+    }
+
+    suspend fun togglePlugin(pluginId: String, enabled: Boolean) = updateActive { pid, p ->
+        val next = (p.getSet(pid, "enabled_plugins") ?: emptySet()).toMutableSet()
         if (enabled) next.add(pluginId) else next.remove(pluginId)
-        prefs[Keys.ENABLED_PLUGINS] = next
+        p[pSet(pid, "enabled_plugins")] = next
     }
 
-    suspend fun toggleExtension(extensionId: String, enabled: Boolean) = update { prefs ->
-        val next = (prefs[Keys.ENABLED_EXTENSIONS] ?: emptySet()).toMutableSet()
+    suspend fun toggleExtension(extensionId: String, enabled: Boolean) = updateActive { pid, p ->
+        val next = (p.getSet(pid, "enabled_extensions") ?: emptySet()).toMutableSet()
         if (enabled) next.add(extensionId) else next.remove(extensionId)
-        prefs[Keys.ENABLED_EXTENSIONS] = next
+        p[pSet(pid, "enabled_extensions")] = next
     }
 
-    suspend fun setCustomCssSnippet(css: String) = update { it[Keys.CUSTOM_CSS_SNIPPET] = css }
+    suspend fun setCustomCssSnippet(css: String) = updateActive { pid, p -> p[pStr(pid, "custom_css_snippet")] = css }
 
-    private suspend inline fun update(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
-        context.monoDataStore.edit { prefs -> block(prefs) }
+    private suspend inline fun updateActive(crossinline block: (profileId: String, MutablePreferences) -> Unit) {
+        context.monoDataStore.edit { prefs ->
+            val pid = prefs[GlobalKeys.ACTIVE_PROFILE_ID] ?: "default"
+            block(pid, prefs)
+        }
     }
 }

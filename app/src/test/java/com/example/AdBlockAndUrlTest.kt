@@ -12,7 +12,12 @@ import com.example.browser.extensions.MonoAddonRegistry
 import com.example.browser.privacy.PrivacyUrlSanitizer
 import com.example.browser.storage.BookmarkEntity
 import com.example.browser.storage.SearchEnginePreset
+import com.example.browser.tabs.DefaultWorkspaces
+import com.example.browser.translate.TranslateLanguage
+import com.example.ui.theme.BuiltInMonoThemes
+import com.example.ui.theme.MonoThemeDefinition
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -105,4 +110,52 @@ class AdBlockAndUrlTest {
         val allIds = (MonoAddonRegistry.PLUGINS + MonoAddonRegistry.EXTENSIONS).map { it.id }
         assertEquals(20, allIds.toSet().size)
     }
+
+    @Test
+    fun `built in themes include 8 presets and derive palettes with transparency`() {
+        assertEquals(8, BuiltInMonoThemes.ALL.size)
+        assertEquals(8, BuiltInMonoThemes.ALL.map { it.id }.toSet().size)
+        assertEquals("Mono Light", BuiltInMonoThemes.findById("preset_mono_light")?.name)
+        assertEquals("Mono Emerald", BuiltInMonoThemes.findById("preset_mono_emerald")?.name)
+
+        val custom = MonoThemeDefinition(
+            id = "custom_test",
+            name = "Custom Slate",
+            isBuiltIn = false,
+            isDark = true,
+            bgColor = 0xFF121212L,
+            toolbarColor = 0xFF1C1C1CL,
+            buttonColor = 0xFF282828L,
+            accentColor = 0xFF34D399L,
+            textColor = 0xFFFFFFFFL,
+            interfaceTransparency = 0.72f,
+            cornerRadiusDp = 18,
+            blurIntensityDp = 12,
+        )
+        val transparentPalette = custom.toPalette(transparentPanels = true)
+        val opaquePalette = custom.toPalette(transparentPanels = false)
+        assertTrue(transparentPalette.bgSecondary.alpha < 0.75f)
+        assertEquals(1.0f, opaquePalette.bgSecondary.alpha, 0.001f)
+    }
+
+    @Test
+    fun `translate languages expose unique codes and fallback cleanly`() {
+        assertTrue(TranslateLanguage.ALL.size >= 15)
+        assertEquals(TranslateLanguage.ALL.size, TranslateLanguage.ALL.map { it.code }.toSet().size)
+        assertEquals("Spanish", TranslateLanguage.findByCode("es").name)
+        assertEquals("English", TranslateLanguage.findByCode("unknown_code").name)
+    }
+
+    @Test
+    fun `default workspaces isolate ids per browser profile`() {
+        val defaultList = DefaultWorkspaces.list("default")
+        val billyList = DefaultWorkspaces.list("prof_billy")
+        assertEquals("personal", DefaultWorkspaces.personalIdFor("default"))
+        assertEquals("prof_billy_personal", DefaultWorkspaces.personalIdFor("prof_billy"))
+        assertEquals(4, defaultList.size)
+        assertEquals(4, billyList.size)
+        assertTrue(billyList.all { it.profileId == "prof_billy" })
+        assertNotEquals(defaultList.map { it.id }.toSet(), billyList.map { it.id }.toSet())
+    }
 }
+

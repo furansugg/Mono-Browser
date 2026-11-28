@@ -24,8 +24,10 @@ import com.example.browser.engine.SiteCapability
 import com.example.browser.extensions.TocHeading
 import com.example.browser.privacy.PrivacyUrlSanitizer
 import com.example.browser.storage.AddressBarPosition
+import com.example.browser.storage.BgImageScaleMode
 import com.example.browser.storage.BookmarkEntity
 import com.example.browser.storage.BrowserPreferencesState
+import com.example.browser.storage.BrowserProfileEntity
 import com.example.browser.storage.CustomFilterRuleEntity
 import com.example.browser.storage.DownloadEntity
 import com.example.browser.storage.DownloadStatus
@@ -37,24 +39,39 @@ import com.example.browser.storage.ReaderThemeMode
 import com.example.browser.storage.SitePermissionEntity
 import com.example.browser.storage.TabLayoutMode
 import com.example.browser.storage.ToolbarActionItem
+import com.example.browser.storage.WebAppEntity
 import com.example.browser.storage.WorkspaceEntity
 import com.example.browser.storage.WorkspaceRuleEntity
 import com.example.browser.tabs.BrowserTab
 import com.example.browser.tabs.ClosedTabRecord
 import com.example.browser.tabs.DefaultWorkspaces
+import com.example.browser.translate.PageTranslator
+import com.example.browser.translate.TranslateLanguage
+import com.example.browser.webapps.WebAppInstaller
+import com.example.ui.theme.BuiltInMonoThemes
+import com.example.ui.theme.ButtonShapeStyle
+import com.example.ui.theme.IconStyleMode
+import com.example.ui.theme.MonoThemeDefinition
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ToolbarAppearance
+import com.example.ui.theme.UiSpacingDensity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 sealed interface BrowserDestination {
@@ -67,6 +84,9 @@ sealed interface BrowserDestination {
     data object AdBlockSettings : BrowserDestination
     data object ReaderMode : BrowserDestination
     data object PluginsAndExtensions : BrowserDestination
+    data object Profiles : BrowserDestination
+    data object WebApps : BrowserDestination
+    data object ThemeStudio : BrowserDestination
 }
 
 data class OmniboxSuggestion(
@@ -76,6 +96,7 @@ data class OmniboxSuggestion(
     val commandId: String? = null,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as MonoBrowserApp
@@ -83,9 +104,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val prefsStore = app.preferences
     val adBlockEngine = app.adBlockEngine
     val downloadManager = app.downloadManager
+    private val pageTranslator = PageTranslator()
 
     private val _prefs = MutableStateFlow(BrowserPreferencesState())
     val prefs: StateFlow<BrowserPreferencesState> = _prefs.asStateFlow()
+
+    private val activeProfileIdFlow = prefsStore.preferencesFlow
+        .map { it.activeProfileId }
+        .distinctUntilChanged()
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
@@ -93,7 +119,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
-    // Split-Screen Dual-Tab State
     private val _splitScreenEnabled = MutableStateFlow(false)
     val splitScreenEnabled: StateFlow<Boolean> = _splitScreenEnabled.asStateFlow()
 
@@ -120,6 +145,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _menuSheetOpen = MutableStateFlow(false)
     val menuSheetOpen: StateFlow<Boolean> = _menuSheetOpen.asStateFlow()
+
+    private val _translateSheetOpen = MutableStateFlow(false)
+    val translateSheetOpen: StateFlow<Boolean> = _translateSheetOpen.asStateFlow()
+
+    private val _installWebAppDialogOpen = MutableStateFlow(false)
+    val installWebAppDialogOpen: StateFlow<Boolean> = _installWebAppDialogOpen.asStateFlow()
+
+    private val _standaloneWebApp = MutableStateFlow<WebAppEntity?>(null)
+    val standaloneWebApp: StateFlow<WebAppEntity?> = _standaloneWebApp.asStateFlow()
 
     private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
     val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
@@ -152,28 +186,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingFilePickerMimeTypes = MutableStateFlow<Array<String>?>(null)
     val pendingFilePickerMimeTypes: StateFlow<Array<String>?> = _pendingFilePickerMimeTypes.asStateFlow()
 
-    val workspaces: StateFlow<List<WorkspaceEntity>> = db.workspaceDao().observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultWorkspaces.list())
+    val profiles: StateFlow<List<BrowserProfileEntity>> = db.browserProfileDao().observeAll()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            listOf(BrowserProfileEntity(id = "default", name = "Default Profile", avatarSymbol = "M", isDefault = true))
+        )
 
-    val workspaceRules: StateFlow<List<WorkspaceRuleEntity>> = db.workspaceRuleDao().observeAll()
+    val activeProfile: StateFlow<BrowserProfileEntity?> = combine(profiles, _prefs) { list, p ->
+        list.firstOrNull { it.id == p.activeProfileId } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val workspaces: StateFlow<List<WorkspaceEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.workspaceDao().observeAll(pid) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultWorkspaces.list("default"))
+
+    val workspaceRules: StateFlow<List<WorkspaceRuleEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.workspaceRuleDao().observeAll(pid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val bookmarks: StateFlow<List<BookmarkEntity>> = db.bookmarkDao().observeAll()
+    val bookmarks: StateFlow<List<BookmarkEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.bookmarkDao().observeAll(pid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val shortcuts: StateFlow<List<BookmarkEntity>> = db.bookmarkDao().observeShortcuts()
+    val shortcuts: StateFlow<List<BookmarkEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.bookmarkDao().observeShortcuts(pid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val history: StateFlow<List<HistoryEntity>> = db.historyDao().observeAll()
+    val history: StateFlow<List<HistoryEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.historyDao().observeAll(pid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recentHistory: StateFlow<List<HistoryEntity>> = db.historyDao().observeRecent(6)
+    val recentHistory: StateFlow<List<HistoryEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.historyDao().observeRecent(pid, 6) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sitePermissions: StateFlow<List<SitePermissionEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.sitePermissionDao().observeAll(pid) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val webApps: StateFlow<List<WebAppEntity>> = activeProfileIdFlow
+        .flatMapLatest { pid -> db.webAppDao().observeByProfile(pid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val downloads: StateFlow<List<DownloadEntity>> = downloadManager.downloadsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val sitePermissions: StateFlow<List<SitePermissionEntity>> = db.sitePermissionDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filterSubscriptions: StateFlow<List<FilterSubscriptionEntity>> = adBlockEngine.subscriptionsFlow
@@ -227,6 +283,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                     loadDurationMs = tab.loadDurationMs,
                                     requestCount = tab.requestCount,
                                     articleDetected = tab.articleDetected,
+                                    isTranslated = tab.isTranslated,
+                                    isTranslating = tab.isTranslating,
+                                    translatedLanguage = tab.translatedLanguage,
                                 )
                             )
                             tab.copy(
@@ -245,6 +304,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 loadDurationMs = next.loadDurationMs,
                                 requestCount = next.requestCount,
                                 articleDetected = next.articleDetected,
+                                isTranslated = next.isTranslated,
+                                isTranslating = next.isTranslating,
+                                translatedLanguage = next.translatedLanguage,
                             )
                         }
                     }
@@ -256,10 +318,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val tab = _tabs.value.firstOrNull { it.id == tabId }
                 if (tab != null && !isPrivate) {
                     db.savedTabDao().upsert(tab.toSavedEntity())
-                    val existing = db.historyDao().findByUrl(url)
+                    val existing = db.historyDao().findByUrl(tab.profileId, url)
                     db.historyDao().upsert(
                         HistoryEntity(
                             id = existing?.id ?: 0,
+                            profileId = tab.profileId,
                             url = url,
                             title = title.ifBlank { BrowserUrlUtils.formatDisplayUrl(url) },
                             visitedAt = System.currentTimeMillis(),
@@ -292,6 +355,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 createNewTab(initialUrl = url, isPrivate = isPrivate, switchTo = true)
             }
         },
+        onPageFinishedForTranslate = { tabId, url ->
+            maybeAutoTranslateTab(tabId, url)
+        },
     )
 
     init {
@@ -303,85 +369,554 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             launch {
-                db.sitePermissionDao().observeAll().collect { list ->
-                    adBlockEngine.updateSiteAllowlistSnapshot(list.associate { it.host to it.adBlockEnabled })
-                    webViewPool.updateSitePolicySnapshots(
-                        jsMap = list.associate { it.host to it.allowJavaScript },
-                        thirdPartyCookiesMap = list.associate { it.host to it.thirdPartyCookiesAllowed },
-                    )
-                }
+                activeProfileIdFlow
+                    .flatMapLatest { pid -> db.sitePermissionDao().observeAll(pid) }
+                    .collect { list ->
+                        adBlockEngine.updateSiteAllowlistSnapshot(list.associate { it.host to it.adBlockEnabled })
+                        webViewPool.updateSitePolicySnapshots(
+                            jsMap = list.associate { it.host to it.allowJavaScript },
+                            thirdPartyCookiesMap = list.associate { it.host to it.thirdPartyCookiesAllowed },
+                        )
+                    }
             }
 
             adBlockEngine.initialize()
-            db.workspaceDao().insertAllIgnore(DefaultWorkspaces.list())
+            db.browserProfileDao().insertIgnore(
+                BrowserProfileEntity(
+                    id = "default",
+                    name = "Default Profile",
+                    avatarSymbol = "M",
+                    isDefault = true,
+                )
+            )
 
             val initialPrefs = prefsStore.preferencesFlow.first()
             _prefs.value = initialPrefs
+            val pid = initialPrefs.activeProfileId
 
-            if (!initialPrefs.onboardingCompleted && db.bookmarkDao().observeShortcuts().first().isEmpty()) {
-                seedDefaultShortcuts()
+            if (!initialPrefs.onboardingCompleted && db.bookmarkDao().observeShortcuts(pid).first().isEmpty()) {
+                seedDefaultShortcuts(pid)
             }
 
-            val savedTabs = db.savedTabDao().getAll()
-            if (savedTabs.isEmpty()) {
-                val starter = BrowserTab(
-                    workspaceId = initialPrefs.activeWorkspaceId,
-                    url = "",
-                    title = "Mono Home",
-                    desktopMode = initialPrefs.desktopModeByDefault,
-                )
-                _tabs.value = listOf(starter)
-                _activeTabId.value = starter.id
-                db.savedTabDao().upsert(starter.toSavedEntity())
-            } else {
-                val restored = savedTabs.map { entity ->
-                    BrowserTab(
-                        id = entity.id,
-                        workspaceId = entity.workspaceId,
-                        url = entity.url,
-                        title = entity.title,
-                        isPrivate = false,
-                        isPinned = entity.isPinned,
-                        groupId = entity.groupId,
-                        groupName = entity.groupName,
-                        desktopMode = entity.desktopMode,
-                        lastAccessedAt = entity.lastAccessedAt,
-                        sortOrder = entity.sortOrder,
-                    )
-                }
-                _tabs.value = restored
-                val wsTabs = restored.filter { it.workspaceId == initialPrefs.activeWorkspaceId }
-                _activeTabId.value = (wsTabs.maxByOrNull { it.lastAccessedAt } ?: restored.first()).id
-            }
-
+            loadProfileTabsAndWorkspaces(pid, initialPrefs)
             _isInitialized.value = true
         }
     }
 
-    private suspend fun seedDefaultShortcuts() {
+    private suspend fun loadProfileTabsAndWorkspaces(pid: String, profilePrefs: BrowserPreferencesState) {
+        db.workspaceDao().insertAllIgnore(DefaultWorkspaces.list(pid))
+        val wsId = profilePrefs.activeWorkspaceId.ifBlank { DefaultWorkspaces.personalIdFor(pid) }
+        val savedTabs = db.savedTabDao().getAll(pid)
+        if (savedTabs.isEmpty()) {
+            val starter = BrowserTab(
+                profileId = pid,
+                workspaceId = wsId,
+                url = "",
+                title = "Mono Home",
+                desktopMode = profilePrefs.desktopModeByDefault,
+            )
+            _tabs.value = listOf(starter)
+            _activeTabId.value = starter.id
+            db.savedTabDao().upsert(starter.toSavedEntity())
+        } else {
+            val restored = savedTabs.map { entity ->
+                BrowserTab(
+                    id = entity.id,
+                    profileId = entity.profileId,
+                    workspaceId = entity.workspaceId,
+                    url = entity.url,
+                    title = entity.title,
+                    isPrivate = false,
+                    isPinned = entity.isPinned,
+                    groupId = entity.groupId,
+                    groupName = entity.groupName,
+                    desktopMode = entity.desktopMode,
+                    lastAccessedAt = entity.lastAccessedAt,
+                    sortOrder = entity.sortOrder,
+                )
+            }
+            _tabs.value = restored
+            val wsTabs = restored.filter { it.workspaceId == wsId }
+            _activeTabId.value = (wsTabs.maxByOrNull { it.lastAccessedAt } ?: restored.first()).id
+        }
+    }
+
+    private suspend fun seedDefaultShortcuts(profileId: String) {
         val defaults = listOf(
-            BookmarkEntity(url = "https://duckduckgo.com", title = "DuckDuckGo", folder = "Shortcuts", isShortcut = true),
-            BookmarkEntity(url = "https://www.wikipedia.org", title = "Wikipedia", folder = "Shortcuts", isShortcut = true),
-            BookmarkEntity(url = "https://github.com", title = "GitHub", folder = "Shortcuts", isShortcut = true),
-            BookmarkEntity(url = "https://news.ycombinator.com", title = "Hacker News", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(profileId = profileId, url = "https://duckduckgo.com", title = "DuckDuckGo", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(profileId = profileId, url = "https://www.wikipedia.org", title = "Wikipedia", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(profileId = profileId, url = "https://github.com", title = "GitHub", folder = "Shortcuts", isShortcut = true),
+            BookmarkEntity(profileId = profileId, url = "https://news.ycombinator.com", title = "Hacker News", folder = "Shortcuts", isShortcut = true),
         )
         defaults.forEach { db.bookmarkDao().upsert(it) }
     }
 
     fun completeOnboarding(selectedSearchEngineId: String, includeStarterShortcuts: Boolean) {
         viewModelScope.launch {
+            val pid = _prefs.value.activeProfileId
             prefsStore.setSearchEngine(selectedSearchEngineId)
             if (!includeStarterShortcuts) {
-                val existing = db.bookmarkDao().observeShortcuts().first()
+                val existing = db.bookmarkDao().observeShortcuts(pid).first()
                 existing.forEach { db.bookmarkDao().deleteById(it.id) }
             }
             prefsStore.setOnboardingCompleted(true)
         }
     }
 
+    // --- Browser Profiles ---
+
+    fun switchProfile(profileId: String, navigateHome: Boolean = true) {
+        viewModelScope.launch {
+            if (profileId == _prefs.value.activeProfileId) {
+                if (navigateHome) _destination.value = BrowserDestination.Browser
+                return@launch
+            }
+            val target = db.browserProfileDao().getById(profileId) ?: return@launch
+            webViewPool.destroyAll()
+            _closedTabs.value = emptyList()
+            _splitScreenEnabled.value = false
+            _secondaryTabId.value = null
+            _activePaneIndex.value = 0
+            _findBarVisible.value = false
+
+            prefsStore.setActiveProfileId(profileId)
+            val updatedPrefs = prefsStore.preferencesFlow.first { it.activeProfileId == profileId }
+            _prefs.value = updatedPrefs
+            loadProfileTabsAndWorkspaces(profileId, updatedPrefs)
+            if (navigateHome) {
+                _destination.value = BrowserDestination.Browser
+            }
+            showToast("Switched to ${target.name}")
+        }
+    }
+
+    fun createProfile(name: String, avatarSymbol: String, initialSearchEngineId: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch {
+            val pid = "prof_${UUID.randomUUID().toString().take(8)}"
+            val entity = BrowserProfileEntity(
+                id = pid,
+                name = cleanName,
+                avatarSymbol = avatarSymbol.ifBlank { cleanName.first().uppercase() },
+                isDefault = false,
+            )
+            db.browserProfileDao().upsert(entity)
+            db.workspaceDao().insertAllIgnore(DefaultWorkspaces.list(pid))
+            seedDefaultShortcuts(pid)
+
+            // Switch to the new profile and persist its independent defaults
+            webViewPool.destroyAll()
+            _closedTabs.value = emptyList()
+            _splitScreenEnabled.value = false
+            _secondaryTabId.value = null
+            _activePaneIndex.value = 0
+            prefsStore.setActiveProfileId(pid)
+            prefsStore.setSearchEngine(initialSearchEngineId)
+            prefsStore.setActiveWorkspaceId(DefaultWorkspaces.personalIdFor(pid))
+            val newPrefs = prefsStore.preferencesFlow.first { it.activeProfileId == pid && it.searchEngineId == initialSearchEngineId }
+            _prefs.value = newPrefs
+            loadProfileTabsAndWorkspaces(pid, newPrefs)
+            _destination.value = BrowserDestination.Browser
+            showToast("Created & switched to $cleanName")
+        }
+    }
+
+    fun updateProfile(profileId: String, name: String, avatarSymbol: String, clearAvatarImage: Boolean) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.browserProfileDao().getById(profileId) ?: return@launch
+            if (clearAvatarImage && existing.avatarImagePath != null) {
+                runCatching { File(existing.avatarImagePath).delete() }
+            }
+            db.browserProfileDao().upsert(
+                existing.copy(
+                    name = cleanName,
+                    avatarSymbol = avatarSymbol.ifBlank { cleanName.first().uppercase() },
+                    avatarImagePath = if (clearAvatarImage) null else existing.avatarImagePath,
+                )
+            )
+            showToast("Updated $cleanName")
+        }
+    }
+
+    fun saveProfileAvatarFromUri(profileId: String, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val existing = db.browserProfileDao().getById(profileId) ?: error("Profile missing")
+                val dir = File(app.filesDir, "avatars").apply { mkdirs() }
+                val destFile = File(dir, "avatar_${profileId}_${System.currentTimeMillis()}.jpg")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output -> input.copyTo(output) }
+                } ?: error("Cannot read selected image")
+                existing.avatarImagePath?.let { old -> runCatching { File(old).delete() } }
+                db.browserProfileDao().upsert(existing.copy(avatarImagePath = destFile.absolutePath))
+            }.onSuccess { showToast("Profile picture updated") }
+                .onFailure { showToast("Failed to update picture: ${it.message}") }
+        }
+    }
+
+    fun deleteProfile(profile: BrowserProfileEntity) {
+        if (profile.isDefault) return
+        viewModelScope.launch {
+            if (_prefs.value.activeProfileId == profile.id) {
+                webViewPool.destroyAll()
+                _closedTabs.value = emptyList()
+                _splitScreenEnabled.value = false
+                _secondaryTabId.value = null
+                _activePaneIndex.value = 0
+                prefsStore.setActiveProfileId("default")
+                val defaultPrefs = prefsStore.preferencesFlow.first { it.activeProfileId == "default" }
+                _prefs.value = defaultPrefs
+                loadProfileTabsAndWorkspaces("default", defaultPrefs)
+            }
+            withContext(Dispatchers.IO) {
+                profile.avatarImagePath?.let { runCatching { File(it).delete() } }
+                db.bookmarkDao().deleteByProfile(profile.id)
+                db.historyDao().clearByProfile(profile.id)
+                db.workspaceDao().deleteByProfile(profile.id)
+                db.savedTabDao().deleteByProfile(profile.id)
+                db.sitePermissionDao().clearByProfile(profile.id)
+                db.workspaceRuleDao().deleteByProfile(profile.id)
+                db.webAppDao().deleteByProfile(profile.id)
+                prefsStore.clearProfilePreferences(profile.id)
+                db.browserProfileDao().deleteById(profile.id)
+            }
+            webViewPool.deleteWebViewProfile(profile.id)
+            showToast("Deleted ${profile.name}")
+        }
+    }
+
+    // --- Web App Installer ---
+
+    fun setInstallWebAppDialogOpen(open: Boolean) {
+        _installWebAppDialogOpen.value = open
+    }
+
+    fun installWebApp(title: String, rawUrl: String) {
+        val url = BrowserUrlUtils.resolveInput(rawUrl, _prefs.value)
+        if (url.isBlank()) return
+        val pid = _prefs.value.activeProfileId
+        val activeFavicon = activeTab.value?.takeIf { it.url == url }?.favicon
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = UUID.randomUUID().toString().take(12)
+            val cleanTitle = title.trim().ifBlank { BrowserUrlUtils.formatDisplayUrl(url) }
+            val iconPath = WebAppInstaller.saveIconToStorage(app, id, cleanTitle, activeFavicon)
+            val draft = WebAppEntity(
+                id = id,
+                profileId = pid,
+                url = url,
+                title = cleanTitle,
+                iconPath = iconPath,
+                pinnedToHomeScreen = false,
+            )
+            val pinRequested = withContext(Dispatchers.Main) {
+                WebAppInstaller.pinToHomeScreen(app, draft)
+            }
+            db.webAppDao().upsert(draft.copy(pinnedToHomeScreen = pinRequested))
+            showToast(
+                if (pinRequested) "Web App installed & home screen shortcut requested"
+                else "Added to Web Apps library"
+            )
+        }
+    }
+
+    fun repinWebApp(webApp: WebAppEntity) {
+        val pinned = WebAppInstaller.pinToHomeScreen(app, webApp)
+        if (pinned) {
+            viewModelScope.launch(Dispatchers.IO) {
+                db.webAppDao().upsert(webApp.copy(pinnedToHomeScreen = true))
+            }
+            showToast("Requested home screen shortcut for ${webApp.title}")
+        } else {
+            showToast("Launcher does not support pinned shortcuts on this device")
+        }
+    }
+
+    fun renameWebApp(webApp: WebAppEntity, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = webApp.copy(title = clean)
+            db.webAppDao().upsert(updated)
+            showToast("Renamed shortcut to $clean")
+        }
+    }
+
+    fun removeWebApp(webApp: WebAppEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            WebAppInstaller.removeShortcut(app, webApp)
+            db.webAppDao().deleteById(webApp.id)
+            showToast("Removed ${webApp.title}")
+        }
+    }
+
+    fun launchWebApp(webApp: WebAppEntity) {
+        viewModelScope.launch {
+            if (webApp.profileId != _prefs.value.activeProfileId && db.browserProfileDao().getById(webApp.profileId) != null) {
+                switchProfile(webApp.profileId, navigateHome = false)
+            }
+            _standaloneWebApp.value = webApp
+            createNewTab(initialUrl = webApp.url, isPrivate = false, switchTo = true)
+            _destination.value = BrowserDestination.Browser
+        }
+    }
+
+    fun exitStandaloneWebAppMode() {
+        _standaloneWebApp.value = null
+    }
+
+    // --- Page Translator ---
+
+    fun setTranslateSheetOpen(open: Boolean) {
+        _translateSheetOpen.value = open
+    }
+
+    fun setTranslateTargetLang(code: String) = viewModelScope.launch {
+        prefsStore.setTranslateTargetLang(code)
+    }
+
+    fun setAutoTranslateEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsStore.setAutoTranslateEnabled(enabled)
+    }
+
+    fun translateActiveTab(targetLangCode: String = _prefs.value.translateTargetLang) {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        translateTabInternal(tab.id, targetLangCode, silentAuto = false)
+    }
+
+    fun restoreOriginalPage() {
+        val tab = activeTab.value ?: return
+        val session = webViewPool.getSession(tab.id) ?: return
+        session.runJavaScript(PageTranslator.SCRIPT_RESTORE_ORIGINAL) {
+            viewModelScope.launch(Dispatchers.Main) {
+                _tabs.update { list ->
+                    list.map {
+                        if (it.id == tab.id) it.copy(isTranslated = false, isTranslating = false, translatedLanguage = null) else it
+                    }
+                }
+                showToast("Restored original page")
+            }
+        }
+    }
+
+    private fun maybeAutoTranslateTab(tabId: String, url: String) {
+        val prefsSnapshot = _prefs.value
+        if (!prefsSnapshot.autoTranslateEnabled) return
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (tab.isTranslated || tab.isTranslating) return
+
+        val session = webViewPool.getSession(tabId) ?: return
+        session.runJavaScript(PageTranslator.SCRIPT_EXTRACT_TEXT_NODES) { raw ->
+            val extracted = pageTranslator.parseExtractedPayload(raw) ?: return@runJavaScript
+            val pageLang = extracted.pageLang.lowercase()
+            val targetPrefix = prefsSnapshot.translateTargetLang.substringBefore("-").lowercase()
+            if (pageLang.isNotBlank() && pageLang.startsWith(targetPrefix)) {
+                return@runJavaScript
+            }
+            if (extracted.segments.isEmpty()) return@runJavaScript
+            translateTabInternal(tabId, prefsSnapshot.translateTargetLang, silentAuto = true, preExtracted = extracted.segments)
+        }
+    }
+
+    private fun translateTabInternal(
+        tabId: String,
+        targetLangCode: String,
+        silentAuto: Boolean,
+        preExtracted: List<String>? = null,
+    ) {
+        val session = webViewPool.getSession(tabId) ?: return
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(isTranslating = true) else it }
+        }
+
+        val runTranslation: (List<String>) -> Unit = { segments ->
+            viewModelScope.launch {
+                val res = pageTranslator.translateSegments(segments, targetLangCode)
+                res.onSuccess { translated ->
+                    val script = PageTranslator.buildApplyTranslationsScript(translated)
+                    withContext(Dispatchers.Main) {
+                        session.runJavaScript(script) {
+                            _tabs.update { list ->
+                                list.map {
+                                    if (it.id == tabId) {
+                                        it.copy(
+                                            isTranslating = false,
+                                            isTranslated = true,
+                                            translatedLanguage = targetLangCode,
+                                        )
+                                    } else it
+                                }
+                            }
+                            if (!silentAuto) {
+                                val langName = TranslateLanguage.findByCode(targetLangCode).name
+                                showToast("Translated page to $langName")
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    _tabs.update { list ->
+                        list.map { if (it.id == tabId) it.copy(isTranslating = false) else it }
+                    }
+                    if (!silentAuto) {
+                        showToast("Translation failed: ${err.message}")
+                    }
+                }
+            }
+        }
+
+        if (preExtracted != null) {
+            runTranslation(preExtracted)
+        } else {
+            session.runJavaScript(PageTranslator.SCRIPT_EXTRACT_TEXT_NODES) { raw ->
+                val extracted = pageTranslator.parseExtractedPayload(raw)
+                if (extracted == null || extracted.segments.isEmpty()) {
+                    _tabs.update { list ->
+                        list.map { if (it.id == tabId) it.copy(isTranslating = false) else it }
+                    }
+                    if (!silentAuto) showToast("No translatable text found on this page")
+                } else {
+                    runTranslation(extracted.segments)
+                }
+            }
+        }
+    }
+
+    // --- Custom Themes & Wallpapers ---
+
+    fun selectThemeDefinition(theme: MonoThemeDefinition) {
+        viewModelScope.launch {
+            prefsStore.selectTheme(theme.id, theme.isDark)
+        }
+    }
+
+    fun saveCustomTheme(theme: MonoThemeDefinition) {
+        viewModelScope.launch {
+            val currentCustom = _prefs.value.customThemes.toMutableList()
+            val idx = currentCustom.indexOfFirst { it.id == theme.id }
+            val clean = theme.copy(isBuiltIn = false)
+            if (idx >= 0) currentCustom[idx] = clean else currentCustom.add(clean)
+            prefsStore.saveCustomThemes(currentCustom)
+            prefsStore.selectTheme(clean.id, clean.isDark)
+            showToast("Saved theme \"${clean.name}\"")
+        }
+    }
+
+    fun duplicateTheme(theme: MonoThemeDefinition) {
+        viewModelScope.launch {
+            val copy = theme.copy(
+                id = "custom_${UUID.randomUUID().toString().take(8)}",
+                name = "${theme.name} Copy",
+                isBuiltIn = false,
+            )
+            val next = _prefs.value.customThemes + copy
+            prefsStore.saveCustomThemes(next)
+            prefsStore.selectTheme(copy.id, copy.isDark)
+            showToast("Duplicated as \"${copy.name}\"")
+        }
+    }
+
+    fun deleteCustomTheme(themeId: String) {
+        viewModelScope.launch {
+            val next = _prefs.value.customThemes.filterNot { it.id == themeId }
+            prefsStore.saveCustomThemes(next)
+            if (_prefs.value.selectedThemeId == themeId) {
+                prefsStore.selectTheme(BuiltInMonoThemes.DEFAULT.id, BuiltInMonoThemes.DEFAULT.isDark)
+            }
+            showToast("Custom theme deleted")
+        }
+    }
+
+    fun exportThemesToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val list = _prefs.value.customThemes.ifEmpty { listOf(_prefs.value.activeThemeDefinition) }
+                val json = MonoThemeDefinition.listToJsonString(list)
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Cannot write destination file")
+                list.size
+            }.onSuccess { count -> showToast("Exported $count theme(s)") }
+                .onFailure { showToast("Theme export failed: ${it.message}") }
+        }
+    }
+
+    fun importThemesFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Cannot read theme file")
+                val imported = MonoThemeDefinition.listFromJsonString(raw).map {
+                    it.copy(
+                        id = "custom_${UUID.randomUUID().toString().take(8)}",
+                        isBuiltIn = false,
+                    )
+                }
+                if (imported.isEmpty()) error("No valid themes found in JSON")
+                val merged = _prefs.value.customThemes + imported
+                prefsStore.saveCustomThemes(merged)
+                prefsStore.selectTheme(imported.last().id, imported.last().isDark)
+                imported.size
+            }.onSuccess { count -> showToast("Imported & applied $count theme(s)") }
+                .onFailure { showToast("Theme import failed: ${it.message}") }
+        }
+    }
+
+    fun saveWallpaperFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val pid = _prefs.value.activeProfileId
+                val dir = File(app.filesDir, "wallpapers").apply { mkdirs() }
+                val destFile = File(dir, "wp_${pid}_${System.currentTimeMillis()}.jpg")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output -> input.copyTo(output) }
+                } ?: error("Cannot read image")
+                _prefs.value.bgImagePath?.let { old -> runCatching { File(old).delete() } }
+                prefsStore.setBgImagePath(destFile.absolutePath)
+                prefsStore.setHomepageBgStyle(HomepageBgStyle.CUSTOM_IMAGE)
+            }.onSuccess { showToast("Custom background applied") }
+                .onFailure { showToast("Failed to set background: ${it.message}") }
+        }
+    }
+
+    fun removeWallpaper() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _prefs.value.bgImagePath?.let { old -> runCatching { File(old).delete() } }
+            prefsStore.setBgImagePath(null)
+            if (_prefs.value.homepageBgStyle == HomepageBgStyle.CUSTOM_IMAGE) {
+                prefsStore.setHomepageBgStyle(HomepageBgStyle.MATTE_GRID)
+            }
+            showToast("Background reset")
+        }
+    }
+
+    fun setBgScaleMode(mode: BgImageScaleMode) = viewModelScope.launch { prefsStore.setBgImageScaleMode(mode) }
+    fun setBgOffsets(x: Float, y: Float) = viewModelScope.launch { prefsStore.setBgImageOffsets(x, y) }
+    fun setBgBlurDp(blur: Float) = viewModelScope.launch { prefsStore.setBgBlurDp(blur) }
+    fun setBgDimAlpha(dim: Float) = viewModelScope.launch { prefsStore.setBgDimAlpha(dim) }
+    fun setBgOpacity(opacity: Float) = viewModelScope.launch { prefsStore.setBgOpacity(opacity) }
+    fun setBgGradientColors(c1: Long, c2: Long, c3: Long) = viewModelScope.launch { prefsStore.setBgGradientColors(c1, c2, c3) }
+    fun setToolbarAppearance(mode: ToolbarAppearance) = viewModelScope.launch { prefsStore.setToolbarAppearance(mode) }
+    fun setIconStyle(mode: IconStyleMode) = viewModelScope.launch { prefsStore.setIconStyle(mode) }
+    fun setUiFontScale(scale: Float) = viewModelScope.launch { prefsStore.setUiFontScale(scale) }
+    fun setButtonShape(shape: ButtonShapeStyle) = viewModelScope.launch { prefsStore.setButtonShape(shape) }
+    fun setUiSpacing(density: UiSpacingDensity) = viewModelScope.launch { prefsStore.setUiSpacing(density) }
+    fun setTransparentPanels(enabled: Boolean) = viewModelScope.launch { prefsStore.setTransparentPanels(enabled) }
+    fun resetAppearanceToDefault() = viewModelScope.launch {
+        _prefs.value.bgImagePath?.let { old -> runCatching { File(old).delete() } }
+        prefsStore.resetAppearanceToDefault()
+        showToast("Appearance reset to Mono Default")
+    }
+
+    // --- Core Navigation & Tab Sessions ---
+
     fun getOrCreateSessionForTab(tab: BrowserTab): ChromiumWebViewSession {
         val session = webViewPool.getOrCreateSession(
             tabId = tab.id,
+            profileId = tab.profileId,
             isPrivate = tab.isPrivate,
             initialDesktopMode = tab.desktopMode,
         )
@@ -402,7 +937,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (resolved.isBlank()) return
         _omniboxSuggestions.value = emptyList()
 
-        // Workspace Auto-Rules routing
         val targetHost = BrowserUrlUtils.extractHost(resolved)
         val matchedRule = workspaceRules.value.firstOrNull { rule ->
             val pattern = rule.domainPattern.lowercase().trim()
@@ -428,6 +962,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             cmd == "new" || cmd == "tab" -> createNewTab()
             cmd == "private" || cmd == "incognito" -> createNewTab(isPrivate = true)
             cmd == "reader" -> openReaderMode()
+            cmd == "translate" -> setTranslateSheetOpen(true)
+            cmd == "profiles" -> navigateTo(BrowserDestination.Profiles)
+            cmd == "themes" || cmd == "theme" -> navigateTo(BrowserDestination.ThemeStudio)
+            cmd == "webapps" || cmd == "apps" -> navigateTo(BrowserDestination.WebApps)
             cmd == "desktop" -> toggleDesktopMode()
             cmd == "split" -> toggleSplitScreen()
             cmd == "burn" || cmd == "nuke" -> burnSession()
@@ -467,13 +1005,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         isLoading = true,
                         progress = 10,
                         isSecureHttps = normalized.startsWith("https://", true),
+                        isTranslated = false,
+                        isTranslating = false,
+                        translatedLanguage = null,
                         lastAccessedAt = System.currentTimeMillis(),
                     )
                 } else it
             }
         }
         _destination.value = BrowserDestination.Browser
-        val session = webViewPool.getOrCreateSession(tab.id, tab.isPrivate, tab.desktopMode)
+        val session = webViewPool.getOrCreateSession(tab.id, tab.profileId, tab.isPrivate, tab.desktopMode)
         session.loadUrl(normalized)
         persistTabIfNormal(tabId)
     }
@@ -481,6 +1022,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun goHome() {
         val tab = activeTab.value ?: return
         webViewPool.destroySession(tab.id)
+        _standaloneWebApp.value = null
         _tabs.update { list ->
             list.map {
                 if (it.id == tab.id) {
@@ -494,6 +1036,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         favicon = null,
                         errorDescription = null,
                         articleDetected = false,
+                        isTranslated = false,
+                        isTranslating = false,
+                        translatedLanguage = null,
                     )
                 } else it
             }
@@ -567,8 +1112,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         groupId: String? = null,
         groupName: String? = null,
     ): BrowserTab {
+        val pid = _prefs.value.activeProfileId
         val resolvedUrl = if (initialUrl.isNotBlank()) BrowserUrlUtils.resolveInput(initialUrl, _prefs.value) else ""
         val tab = BrowserTab(
+            profileId = pid,
             workspaceId = workspaceId,
             url = resolvedUrl,
             title = if (resolvedUrl.isBlank()) (if (isPrivate) "Private Tab" else "Mono Home") else BrowserUrlUtils.formatDisplayUrl(resolvedUrl),
@@ -588,7 +1135,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _destination.value = BrowserDestination.Browser
         }
         if (resolvedUrl.isNotBlank()) {
-            val session = webViewPool.getOrCreateSession(tab.id, tab.isPrivate, tab.desktopMode)
+            val session = webViewPool.getOrCreateSession(tab.id, tab.profileId, tab.isPrivate, tab.desktopMode)
             session.loadUrl(resolvedUrl)
         }
         if (!isPrivate) {
@@ -622,13 +1169,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         if (!closing.isPrivate && closing.url.isNotBlank()) {
             _closedTabs.update { list ->
-                (listOf(ClosedTabRecord(closing.workspaceId, closing.url, closing.title, closing.groupId, closing.groupName)) + list).take(15)
+                (listOf(ClosedTabRecord(closing.profileId, closing.workspaceId, closing.url, closing.title, closing.groupId, closing.groupName)) + list).take(15)
             }
         }
 
+        val pid = _prefs.value.activeProfileId
         val remaining = _tabs.value.filterNot { it.id == tabId }
         if (remaining.isEmpty()) {
             val replacement = BrowserTab(
+                profileId = pid,
                 workspaceId = _prefs.value.activeWorkspaceId,
                 url = "",
                 title = "Mono Home",
@@ -657,18 +1206,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeAllTabsInWorkspace(workspaceId: String, privateOnly: Boolean? = null) {
+        val pid = _prefs.value.activeProfileId
         val toClose = _tabs.value.filter {
             it.workspaceId == workspaceId && (privateOnly == null || it.isPrivate == privateOnly)
         }
         toClose.forEach { tab ->
             webViewPool.destroySession(tab.id)
             if (!tab.isPrivate && tab.url.isNotBlank()) {
-                _closedTabs.update { (listOf(ClosedTabRecord(tab.workspaceId, tab.url, tab.title, tab.groupId, tab.groupName)) + it).take(15) }
+                _closedTabs.update { (listOf(ClosedTabRecord(tab.profileId, tab.workspaceId, tab.url, tab.title, tab.groupId, tab.groupName)) + it).take(15) }
             }
         }
         val remaining = _tabs.value.filterNot { it in toClose }
         if (remaining.none { it.workspaceId == workspaceId && !it.isPrivate }) {
             val fresh = BrowserTab(
+                profileId = pid,
                 workspaceId = workspaceId,
                 url = "",
                 title = "Mono Home",
@@ -692,18 +1243,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun burnSession() {
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch {
             webViewPool.destroyAll()
-            webViewPool.clearAllBrowsingData(clearCookies = true, clearCache = true)
+            webViewPool.clearAllBrowsingData(profileId = pid, clearCookies = true, clearCache = true)
             withContext(Dispatchers.IO) {
-                db.savedTabDao().clearAll()
-                db.historyDao().clearAll()
+                db.savedTabDao().deleteByProfile(pid)
+                db.historyDao().clearByProfile(pid)
             }
             _closedTabs.value = emptyList()
             _splitScreenEnabled.value = false
             _secondaryTabId.value = null
             _activePaneIndex.value = 0
+            _standaloneWebApp.value = null
             val cleanTab = BrowserTab(
+                profileId = pid,
                 workspaceId = _prefs.value.activeWorkspaceId,
                 url = "",
                 title = "Mono Home",
@@ -713,15 +1267,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _activeTabId.value = cleanTab.id
             _destination.value = BrowserDestination.Browser
             withContext(Dispatchers.IO) { db.savedTabDao().upsert(cleanTab.toSavedEntity()) }
-            showToast("Session burned · Cookies, cache, tabs & history wiped")
+            showToast("Session burned · Profile cookies, cache, tabs & history wiped")
         }
     }
 
     fun handleAutoWipeOnExit() {
-        if (!_prefs.value.autoWipeOnExit) return
-        webViewPool.clearAllBrowsingData(clearCookies = true, clearCache = true)
+        val p = _prefs.value
+        if (!p.autoWipeOnExit) return
+        webViewPool.clearAllBrowsingData(profileId = p.activeProfileId, clearCookies = true, clearCache = true)
         viewModelScope.launch(Dispatchers.IO) {
-            db.historyDao().clearAll()
+            db.historyDao().clearByProfile(p.activeProfileId)
         }
     }
 
@@ -766,11 +1321,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun createWorkspace(name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
             val id = "ws_${UUID.randomUUID().toString().take(8)}"
-            val count = db.workspaceDao().getAll().size
+            val count = db.workspaceDao().getAll(pid).size
             db.workspaceDao().upsert(
-                WorkspaceEntity(id = id, name = clean, iconName = "folder", sortOrder = count, isDefault = false)
+                WorkspaceEntity(id = id, profileId = pid, name = clean, iconName = "folder", sortOrder = count, isDefault = false)
             )
             withContext(Dispatchers.Main) { switchWorkspace(id) }
         }
@@ -778,6 +1334,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteWorkspace(workspace: WorkspaceEntity) {
         if (workspace.isDefault) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch {
             val tabsToRemove = _tabs.value.filter { it.workspaceId == workspace.id }
             tabsToRemove.forEach { webViewPool.destroySession(it.id) }
@@ -785,7 +1342,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             db.savedTabDao().deleteByWorkspace(workspace.id)
             db.workspaceDao().deleteCustom(workspace.id)
             if (_prefs.value.activeWorkspaceId == workspace.id) {
-                switchWorkspace("personal")
+                switchWorkspace(DefaultWorkspaces.personalIdFor(pid))
             }
         }
     }
@@ -793,8 +1350,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun addWorkspaceRule(domainPattern: String, workspaceId: String) {
         val clean = domainPattern.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
         if (clean.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            db.workspaceRuleDao().upsert(WorkspaceRuleEntity(domainPattern = clean, workspaceId = workspaceId))
+            db.workspaceRuleDao().upsert(WorkspaceRuleEntity(profileId = pid, domainPattern = clean, workspaceId = workspaceId))
         }
     }
 
@@ -814,14 +1372,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun toggleBookmarkForActiveTab() {
         val tab = activeTab.value ?: return
         if (tab.isHomepage) return
+        val pid = tab.profileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.bookmarkDao().findByUrl(tab.url)
+            val existing = db.bookmarkDao().findByUrl(pid, tab.url)
             if (existing != null) {
-                db.bookmarkDao().deleteByUrl(tab.url)
+                db.bookmarkDao().deleteByUrl(pid, tab.url)
                 showToast("Bookmark removed")
             } else {
                 db.bookmarkDao().upsert(
                     BookmarkEntity(
+                        profileId = pid,
                         url = tab.url,
                         title = tab.title.ifBlank { BrowserUrlUtils.formatDisplayUrl(tab.url) },
                     )
@@ -832,9 +1392,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun exportBookmarksToUri(uri: Uri) {
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val all = db.bookmarkDao().observeAll().first()
+                val all = db.bookmarkDao().observeAll(pid).first()
                 val html = BookmarkHtmlCodec.exportToHtml(all)
                 app.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(html.toByteArray(Charsets.UTF_8))
@@ -846,12 +1407,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importBookmarksFromUri(uri: Uri) {
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val html = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Cannot read file")
                 val imported = BookmarkHtmlCodec.importFromHtml(html)
-                imported.forEach { db.bookmarkDao().upsert(it) }
+                imported.forEach { db.bookmarkDao().upsert(it.copy(profileId = pid)) }
                 imported.size
             }.onSuccess { count -> showToast("Imported $count bookmarks") }
                 .onFailure { showToast("Import failed: ${it.message}") }
@@ -893,11 +1455,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun addShortcut(title: String, rawUrl: String) {
         val url = BrowserUrlUtils.resolveInput(rawUrl, _prefs.value)
         if (url.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.bookmarkDao().findByUrl(url)
+            val existing = db.bookmarkDao().findByUrl(pid, url)
             db.bookmarkDao().upsert(
                 BookmarkEntity(
                     id = existing?.id ?: 0,
+                    profileId = pid,
                     url = url,
                     title = title.trim().ifBlank { BrowserUrlUtils.formatDisplayUrl(url) },
                     folder = existing?.folder ?: "Shortcuts",
@@ -927,11 +1491,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         clearCache: Boolean,
         clearPermissions: Boolean,
     ) {
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            if (clearHistory) db.historyDao().clearAll()
-            if (clearPermissions) db.sitePermissionDao().clearAll()
+            if (clearHistory) db.historyDao().clearByProfile(pid)
+            if (clearPermissions) db.sitePermissionDao().clearByProfile(pid)
             withContext(Dispatchers.Main) {
-                webViewPool.clearAllBrowsingData(clearCookies = clearCookiesAndSiteData, clearCache = clearCache)
+                webViewPool.clearAllBrowsingData(profileId = pid, clearCookies = clearCookiesAndSiteData, clearCache = clearCache)
             }
             showToast("Selected browsing data cleared")
         }
@@ -939,11 +1504,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleSiteAdBlock(host: String) {
         if (host.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.sitePermissionDao().getByHost(host)
+            val existing = db.sitePermissionDao().getByHost(pid, host)
             val nextEnabled = !(existing?.adBlockEnabled ?: true)
             db.sitePermissionDao().upsert(
-                (existing ?: SitePermissionEntity(host = host)).copy(
+                (existing ?: SitePermissionEntity(profileId = pid, host = host)).copy(
                     adBlockEnabled = nextEnabled,
                     updatedAt = System.currentTimeMillis(),
                 )
@@ -957,11 +1523,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleSiteThirdPartyCookies(host: String) {
         if (host.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.sitePermissionDao().getByHost(host)
+            val existing = db.sitePermissionDao().getByHost(pid, host)
             val next = !(existing?.thirdPartyCookiesAllowed ?: false)
             db.sitePermissionDao().upsert(
-                (existing ?: SitePermissionEntity(host = host)).copy(
+                (existing ?: SitePermissionEntity(profileId = pid, host = host)).copy(
                     thirdPartyCookiesAllowed = next,
                     updatedAt = System.currentTimeMillis(),
                 )
@@ -971,11 +1538,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleSiteJavaScript(host: String) {
         if (host.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.sitePermissionDao().getByHost(host)
+            val existing = db.sitePermissionDao().getByHost(pid, host)
             val next = !(existing?.allowJavaScript ?: true)
             db.sitePermissionDao().upsert(
-                (existing ?: SitePermissionEntity(host = host)).copy(
+                (existing ?: SitePermissionEntity(profileId = pid, host = host)).copy(
                     allowJavaScript = next,
                     updatedAt = System.currentTimeMillis(),
                 )
@@ -996,8 +1564,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         location: PermissionState? = null,
     ) {
         if (host.isBlank()) return
+        val pid = _prefs.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.sitePermissionDao().getByHost(host) ?: SitePermissionEntity(host = host)
+            val existing = db.sitePermissionDao().getByHost(pid, host)
+                ?: SitePermissionEntity(profileId = pid, host = host)
             db.sitePermissionDao().upsert(
                 existing.copy(
                     camera = camera?.name ?: existing.camera,
@@ -1010,7 +1580,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteSitePermission(host: String) {
-        viewModelScope.launch(Dispatchers.IO) { db.sitePermissionDao().deleteByHost(host) }
+        val pid = _prefs.value.activeProfileId
+        viewModelScope.launch(Dispatchers.IO) { db.sitePermissionDao().deleteByHost(pid, host) }
     }
 
     fun resolvePendingSitePermission(allow: Boolean, rememberChoice: Boolean) {
@@ -1019,18 +1590,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         pending.onResult(allow)
         if (rememberChoice && pending.host.isNotBlank()) {
             val state = if (allow) PermissionState.ALLOW else PermissionState.BLOCK
-            viewModelScope.launch(Dispatchers.IO) {
-                val existing = db.sitePermissionDao().getByHost(pending.host) ?: SitePermissionEntity(host = pending.host)
-                var next = existing.copy(updatedAt = System.currentTimeMillis())
-                pending.permissions.forEach { cap ->
-                    next = when (cap) {
-                        SiteCapability.CAMERA -> next.copy(camera = state.name)
-                        SiteCapability.MICROPHONE -> next.copy(microphone = state.name)
-                        SiteCapability.LOCATION -> next.copy(location = state.name)
-                    }
-                }
-                db.sitePermissionDao().upsert(next)
-            }
+            updateSitePermission(
+                host = pending.host,
+                camera = if (SiteCapability.CAMERA in pending.permissions) state else null,
+                microphone = if (SiteCapability.MICROPHONE in pending.permissions) state else null,
+                location = if (SiteCapability.LOCATION in pending.permissions) state else null,
+            )
         }
     }
 
@@ -1048,12 +1613,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateOmniboxQuery(query: String) {
         val clean = query.trim()
+        val pid = _prefs.value.activeProfileId
         if (clean.startsWith(">")) {
             val needle = clean.removePrefix(">").trim().lowercase()
             val commands = listOf(
                 OmniboxSuggestion("New Tab", ">new", false, "new"),
                 OmniboxSuggestion("New Private Tab", ">private", false, "private"),
-                OmniboxSuggestion("Toggle Reader Mode", ">reader", false, "reader"),
+                OmniboxSuggestion("Switch Profiles", ">profiles", false, "profiles"),
+                OmniboxSuggestion("Open Theme Studio", ">themes", false, "themes"),
+                OmniboxSuggestion("Translate Page", ">translate", false, "translate"),
+                OmniboxSuggestion("Open Web Apps", ">webapps", false, "webapps"),
+                OmniboxSuggestion("Open Reader Mode", ">reader", false, "reader"),
                 OmniboxSuggestion("Toggle Split-Screen View", ">split", false, "split"),
                 OmniboxSuggestion("Toggle Desktop Site", ">desktop", false, "desktop"),
                 OmniboxSuggestion("Burn Session (Wipe Everything)", ">burn", false, "burn"),
@@ -1080,10 +1650,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val bms = db.bookmarkDao().search(clean).map {
+            val bms = db.bookmarkDao().search(pid, clean).map {
                 OmniboxSuggestion(it.title, it.url, isBookmark = true)
             }
-            val hist = db.historyDao().search(clean)
+            val hist = db.historyDao().search(pid, clean)
                 .filter { h -> bms.none { it.url == h.url } }
                 .map { OmniboxSuggestion(it.title, it.url, isBookmark = false) }
             _omniboxSuggestions.value = (bms + hist).take(7)
@@ -1197,9 +1767,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
+        if (intent == null) return
+        val isWebAppMode = intent.getBooleanExtra(WebAppInstaller.EXTRA_WEB_APP_MODE, false)
+        val webAppId = intent.getStringExtra(WebAppInstaller.EXTRA_WEB_APP_ID)
+        val webAppUrl = intent.getStringExtra(WebAppInstaller.EXTRA_WEB_APP_URL) ?: intent.dataString
+        val webAppTitle = intent.getStringExtra(WebAppInstaller.EXTRA_WEB_APP_TITLE) ?: "Web App"
+        val webAppProfileId = intent.getStringExtra(WebAppInstaller.EXTRA_WEB_APP_PROFILE_ID)
+
+        if (isWebAppMode && !webAppUrl.isNullOrBlank()) {
+            viewModelScope.launch {
+                if (!_isInitialized.value) _isInitialized.first { it }
+                val stored = webAppId?.let { db.webAppDao().getById(it) }
+                    ?: WebAppEntity(
+                        id = webAppId ?: "shortcut",
+                        profileId = webAppProfileId ?: _prefs.value.activeProfileId,
+                        url = webAppUrl,
+                        title = webAppTitle,
+                    )
+                launchWebApp(stored)
+            }
+            return
+        }
+
+        if (intent.action == Intent.ACTION_VIEW) {
             val data = intent.dataString
             if (!data.isNullOrBlank() && (data.startsWith("http://") || data.startsWith("https://"))) {
+                _standaloneWebApp.value = null
                 viewModelScope.launch {
                     if (!_isInitialized.value) _isInitialized.first { it }
                     createNewTab(initialUrl = data, isPrivate = false, switchTo = true)
@@ -1242,6 +1835,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun navigateTo(dest: BrowserDestination) {
         _menuSheetOpen.value = false
         _siteShieldOpen.value = false
+        _translateSheetOpen.value = false
         _destination.value = dest
     }
 
@@ -1250,7 +1844,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun showToast(msg: String) { _toastMessage.value = msg }
     fun consumeToast() { _toastMessage.value = null }
 
-    // Settings updates
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsStore.setThemeMode(mode) }
     fun setAddressBarPosition(pos: AddressBarPosition) = viewModelScope.launch { prefsStore.setAddressBarPosition(pos) }
     fun setTabLayoutMode(mode: TabLayoutMode) = viewModelScope.launch { prefsStore.setTabLayoutMode(mode) }

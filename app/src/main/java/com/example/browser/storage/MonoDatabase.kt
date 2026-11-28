@@ -7,6 +7,8 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [
+        BrowserProfileEntity::class,
+        WebAppEntity::class,
         BookmarkEntity::class,
         HistoryEntity::class,
         DownloadEntity::class,
@@ -18,10 +20,12 @@ import androidx.room.RoomDatabase
         CustomFilterRuleEntity::class,
         AdBlockStatsEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MonoDatabase : RoomDatabase() {
+    abstract fun browserProfileDao(): BrowserProfileDao
+    abstract fun webAppDao(): WebAppDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun historyDao(): HistoryDao
     abstract fun downloadDao(): DownloadDao

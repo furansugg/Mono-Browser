@@ -8,10 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,6 +37,7 @@ class MainActivity : ComponentActivity() {
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             val pendingFilePicker by viewModel.pendingFilePickerMimeTypes.collectAsStateWithLifecycle()
             val context = LocalContext.current
+            var pendingAvatarProfileId by remember { mutableStateOf<String?>(null) }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -66,7 +71,39 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) viewModel.importBookmarksFromUri(uri)
             }
 
-            MonoBrowserTheme(themeMode = prefs.themeMode) {
+            val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia(),
+            ) { uri ->
+                if (uri != null) viewModel.saveWallpaperFromUri(uri)
+            }
+
+            val avatarPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia(),
+            ) { uri ->
+                val targetId = pendingAvatarProfileId
+                pendingAvatarProfileId = null
+                if (uri != null && targetId != null) {
+                    viewModel.saveProfileAvatarFromUri(targetId, uri)
+                }
+            }
+
+            val exportThemesLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json"),
+            ) { uri ->
+                if (uri != null) viewModel.exportThemesToUri(uri)
+            }
+
+            val importThemesLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) viewModel.importThemesFromUri(uri)
+            }
+
+            MonoBrowserTheme(
+                themeMode = prefs.themeMode,
+                activeTheme = prefs.activeThemeDefinition,
+                uiConfig = prefs.uiConfig,
+            ) {
                 MonoBrowserRoot(
                     viewModel = viewModel,
                     onRequestPermissionAndResolve = { req ->
@@ -91,6 +128,23 @@ class MainActivity : ComponentActivity() {
                     },
                     onExportBookmarksHtml = {
                         exportBookmarksLauncher.launch("mono_bookmarks.html")
+                    },
+                    onPickWallpaperImage = {
+                        wallpaperPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onPickProfileAvatarImage = { profileId ->
+                        pendingAvatarProfileId = profileId
+                        avatarPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onExportThemesJson = {
+                        exportThemesLauncher.launch("mono_themes.json")
+                    },
+                    onImportThemesJson = {
+                        importThemesLauncher.launch(arrayOf("application/json", "text/plain"))
                     },
                 )
             }

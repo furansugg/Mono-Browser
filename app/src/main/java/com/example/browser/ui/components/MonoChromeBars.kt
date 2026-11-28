@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.LockOpen
@@ -106,10 +107,18 @@ fun MonoAddressBar(
     onShieldClick: () -> Unit,
     onSwipeTab: (Int) -> Unit,
     onOpenReaderMode: () -> Unit,
+    onOpenTranslate: () -> Unit = {},
     onOpenVerticalTabs: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = MonoTheme.palette
+    val uiConfig = MonoTheme.uiConfig
+    val corner = uiConfig.effectiveCornerDp
+    val barBg = when (uiConfig.toolbarAppearance) {
+        com.example.ui.theme.ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.80f)
+        com.example.ui.theme.ToolbarAppearance.FLOATING_PILL -> palette.bgPrimary
+        com.example.ui.theme.ToolbarAppearance.SOLID -> palette.bgSecondary
+    }
     val focusManager = LocalFocusManager.current
     val tabUrl = activeTab?.url.orEmpty()
     var isEditing by remember { mutableStateOf(false) }
@@ -121,7 +130,7 @@ fun MonoAddressBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(palette.bgSecondary)
+            .background(barBg)
             .pointerInput(isEditing) {
                 if (!isEditing) {
                     detectHorizontalDragGestures(
@@ -165,9 +174,9 @@ fun MonoAddressBar(
             // Shield status pill
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(corner))
                     .background(palette.bgCard)
-                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, palette.border, RoundedCornerShape(corner))
                     .clickable(onClick = onShieldClick)
                     .minimumInteractiveComponentSize()
                     .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -178,7 +187,7 @@ fun MonoAddressBar(
                 Icon(
                     imageVector = if (adBlockActiveForSite) Icons.Filled.Shield else Icons.Outlined.Shield,
                     contentDescription = "Privacy and Ad Block status",
-                    tint = if (adBlockActiveForSite) palette.textPrimary else palette.textSecondary,
+                    tint = if (adBlockActiveForSite) MonoTheme.iconTint() else palette.textSecondary,
                     modifier = Modifier.size(16.dp),
                 )
                 if (blockedCountOnTab > 0) {
@@ -191,15 +200,16 @@ fun MonoAddressBar(
             }
 
             // Address / Search Field
+            val fieldCorner = if (uiConfig.toolbarAppearance == com.example.ui.theme.ToolbarAppearance.FLOATING_PILL) 24.dp else corner
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(if (compactMode) 40.dp else 44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(fieldCorner))
                     .background(
                         if (activeTab?.isPrivate == true) palette.privateSurface else palette.bgCard
                     )
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .border(1.dp, palette.border, RoundedCornerShape(fieldCorner))
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -301,6 +311,21 @@ fun MonoAddressBar(
                         )
                     }
                 } else if (tabUrl.isNotBlank() && !compactMode) {
+                    if (activeTab?.isTranslated == true || activeTab?.isTranslating == true) {
+                        IconButton(
+                            onClick = onOpenTranslate,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("address_translate_indicator"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Translate,
+                                contentDescription = "Page Translation",
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                     if (activeTab?.articleDetected == true) {
                         IconButton(
                             onClick = onOpenReaderMode,
@@ -309,7 +334,7 @@ fun MonoAddressBar(
                             Icon(
                                 imageVector = Icons.Default.MenuBook,
                                 contentDescription = "Article detected — open Reader Mode",
-                                tint = palette.textPrimary,
+                                tint = MonoTheme.iconTint(),
                                 modifier = Modifier.size(17.dp),
                             )
                         }
@@ -323,7 +348,7 @@ fun MonoAddressBar(
                         Icon(
                             imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                             contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page",
-                            tint = if (isBookmarked) palette.textPrimary else palette.textSecondary,
+                            tint = if (isBookmarked) MonoTheme.iconTint() else palette.textSecondary,
                             modifier = Modifier.size(17.dp),
                         )
                     }
@@ -540,12 +565,24 @@ fun MonoBottomToolbar(
     modifier: Modifier = Modifier,
 ) {
     val palette = MonoTheme.palette
+    val uiConfig = MonoTheme.uiConfig
+    val barBg = when (uiConfig.toolbarAppearance) {
+        com.example.ui.theme.ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.80f)
+        com.example.ui.theme.ToolbarAppearance.FLOATING_PILL -> palette.bgCard
+        com.example.ui.theme.ToolbarAppearance.SOLID -> palette.bgSecondary
+    }
     val itemsToDisplay = if (compactMode) {
         listOf(ToolbarActionItem.BACK, ToolbarActionItem.TABS, ToolbarActionItem.MENU)
     } else {
         toolbarOrder
     }
     var verticalDrag by remember { mutableFloatStateOf(0f) }
+
+    val pillShape = if (uiConfig.toolbarAppearance == com.example.ui.theme.ToolbarAppearance.FLOATING_PILL) {
+        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    } else {
+        RoundedCornerShape(0.dp)
+    }
 
     Surface(
         modifier = modifier
@@ -560,14 +597,15 @@ fun MonoBottomToolbar(
                     },
                 )
             },
-        color = palette.bgSecondary,
+        color = barBg,
+        shape = pillShape,
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
             HorizontalDivider(thickness = 0.5.dp, color = palette.border)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compactMode) 48.dp else 56.dp)
+                    .height(if (compactMode) 48.dp else (54f * uiConfig.spacingDensity.scale).dp)
                     .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
@@ -578,7 +616,7 @@ fun MonoBottomToolbar(
                             onClick = onHome,
                             modifier = Modifier.testTag("toolbar_home"),
                         ) {
-                            Icon(Icons.Default.Home, contentDescription = "Home", tint = palette.textPrimary)
+                            Icon(Icons.Default.Home, contentDescription = "Home", tint = MonoTheme.iconTint())
                         }
 
                         ToolbarActionItem.BACK -> IconButton(
@@ -589,7 +627,7 @@ fun MonoBottomToolbar(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = if (canGoBack) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f),
+                                tint = if (canGoBack) MonoTheme.iconTint() else palette.textSecondary.copy(alpha = 0.4f),
                             )
                         }
 
@@ -601,7 +639,7 @@ fun MonoBottomToolbar(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = "Forward",
-                                tint = if (canGoForward) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f),
+                                tint = if (canGoForward) MonoTheme.iconTint() else palette.textSecondary.copy(alpha = 0.4f),
                             )
                         }
 
@@ -609,7 +647,7 @@ fun MonoBottomToolbar(
                             onClick = onNewTab,
                             modifier = Modifier.testTag("toolbar_new_tab"),
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "New Tab", tint = palette.textPrimary)
+                            Icon(Icons.Default.Add, contentDescription = "New Tab", tint = MonoTheme.iconTint())
                         }
 
                         ToolbarActionItem.TABS -> IconButton(
@@ -619,7 +657,7 @@ fun MonoBottomToolbar(
                             Box(
                                 modifier = Modifier
                                     .size(22.dp)
-                                    .border(1.6.dp, palette.textPrimary, RoundedCornerShape(6.dp)),
+                                    .border(1.6.dp, MonoTheme.iconTint(), RoundedCornerShape(6.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -628,7 +666,7 @@ fun MonoBottomToolbar(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp,
                                     ),
-                                    color = palette.textPrimary,
+                                    color = MonoTheme.iconTint(),
                                 )
                             }
                         }
@@ -637,7 +675,7 @@ fun MonoBottomToolbar(
                             onClick = onOpenMenu,
                             modifier = Modifier.testTag("toolbar_menu"),
                         ) {
-                            Icon(Icons.Default.Menu, contentDescription = "Browser Menu", tint = palette.textPrimary)
+                            Icon(Icons.Default.Menu, contentDescription = "Browser Menu", tint = MonoTheme.iconTint())
                         }
                     }
                 }

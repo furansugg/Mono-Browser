@@ -21,10 +21,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddToHomeScreen
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -36,18 +44,24 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,8 +92,11 @@ import com.example.browser.engine.SiteCapability
 import com.example.browser.extensions.TocHeading
 import com.example.browser.privacy.OfflineQrGenerator
 import com.example.browser.storage.BrowserPreferencesState
+import com.example.browser.storage.BrowserProfileEntity
+import com.example.browser.storage.SearchEnginePreset
 import com.example.browser.tabs.BrowserTab
 import com.example.ui.theme.MonoTheme
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -263,12 +280,20 @@ private fun ShieldStatBox(label: String, value: String, modifier: Modifier = Mod
 @Composable
 fun BrowserMenuSheet(
     activeTab: BrowserTab?,
+    activeProfile: BrowserProfileEntity?,
+    activeSearchEngine: SearchEnginePreset,
     compactMode: Boolean,
     splitScreenEnabled: Boolean,
     activeAddonsCount: Int,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
+    onOpenProfiles: () -> Unit,
+    onSelectSearchEngine: (String) -> Unit,
+    onOpenThemeStudio: () -> Unit,
+    onOpenWebApps: () -> Unit,
+    onInstallWebApp: () -> Unit,
+    onOpenTranslate: () -> Unit,
     onOpenVerticalTabs: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -290,7 +315,9 @@ fun BrowserMenuSheet(
     onOpenSettings: () -> Unit,
 ) {
     val palette = MonoTheme.palette
+    val corner = MonoTheme.uiConfig.effectiveCornerDp
     val onPage = activeTab != null && !activeTab.isHomepage
+    var searchMenuOpen by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -303,6 +330,109 @@ fun BrowserMenuSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Active Profile & Search Engine Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(corner))
+                    .background(palette.bgCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(corner))
+                    .clickable(onClick = onOpenProfiles)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("menu_active_profile_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val avatarBmp = remember(activeProfile?.avatarImagePath) {
+                    activeProfile?.avatarImagePath?.takeIf { File(it).exists() }?.let { BitmapFactory.decodeFile(it) }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (avatarBmp != null) {
+                        Image(
+                            bitmap = avatarBmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    } else {
+                        Text(
+                            text = activeProfile?.avatarSymbol?.ifBlank { "M" } ?: "M",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.onAccent,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeProfile?.name ?: "Default Profile",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Tap to switch profile",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                }
+
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bgElevated)
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .clickable { searchMenuOpen = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("menu_search_engine_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activeSearchEngine.displayName.substringBefore(" "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textPrimary,
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Switch search engine",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = searchMenuOpen,
+                        onDismissRequest = { searchMenuOpen = false },
+                    ) {
+                        SearchEnginePreset.entries.forEach { preset ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(preset.displayName, color = palette.textPrimary)
+                                        if (activeSearchEngine == preset) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    onSelectSearchEngine(preset.id)
+                                    searchMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -314,6 +444,9 @@ fun BrowserMenuSheet(
                 MenuGridTile(Icons.Default.History, "History", onOpenHistory, "menu_history")
                 MenuGridTile(Icons.Default.Download, "Downloads", onOpenDownloads, "menu_downloads")
                 MenuGridTile(Icons.Default.ViewSidebar, "Workspaces", onOpenVerticalTabs, "menu_workspaces")
+                MenuGridTile(Icons.Default.Person, "Profiles", onOpenProfiles, "menu_profiles")
+                MenuGridTile(Icons.Default.Palette, "Themes", onOpenThemeStudio, "menu_themes")
+                MenuGridTile(Icons.Default.WebAsset, "Web Apps", onOpenWebApps, "menu_webapps")
                 MenuGridTile(
                     Icons.Default.Extension,
                     if (activeAddonsCount > 0) "Add-ons ($activeAddonsCount)" else "Add-ons",
@@ -330,9 +463,9 @@ fun BrowserMenuSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(corner))
                     .background(palette.bgCard)
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
+                    .border(1.dp, palette.border, RoundedCornerShape(corner)),
             ) {
                 MenuActionRow(
                     icon = Icons.Default.Splitscreen,
@@ -340,6 +473,16 @@ fun BrowserMenuSheet(
                     onClick = onToggleSplitScreen,
                 )
                 if (onPage) {
+                    MenuActionRow(
+                        icon = Icons.Default.Translate,
+                        label = if (activeTab?.isTranslated == true) "Page Translation (Active)" else "Translate Page",
+                        onClick = onOpenTranslate,
+                    )
+                    MenuActionRow(
+                        icon = Icons.Default.AddToHomeScreen,
+                        label = "Install Web App Shortcut",
+                        onClick = onInstallWebApp,
+                    )
                     MenuActionRow(Icons.Default.MenuBook, "Reader Mode", onOpenReaderMode)
                     MenuActionRow(Icons.Default.FormatListBulleted, "Table of Contents", onOpenToc)
                     MenuActionRow(Icons.Default.FindInPage, "Find in Page", onOpenFindInPage)

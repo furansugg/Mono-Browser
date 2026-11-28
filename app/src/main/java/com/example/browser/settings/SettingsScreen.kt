@@ -70,17 +70,24 @@ import com.example.browser.storage.TabLayoutMode
 import com.example.browser.storage.ToolbarActionItem
 import com.example.browser.storage.WorkspaceEntity
 import com.example.browser.storage.WorkspaceRuleEntity
+import com.example.browser.translate.TranslateLanguage
 import com.example.ui.theme.MonoTheme
 import com.example.ui.theme.ThemeMode
 
 @Composable
 fun SettingsScreen(
     prefs: BrowserPreferencesState,
+    activeProfileName: String,
+    profilesCount: Int,
+    webAppsCount: Int,
     adBlockStats: AdBlockStatsSnapshot,
     workspaces: List<WorkspaceEntity>,
     workspaceRules: List<WorkspaceRuleEntity>,
     sitePermissions: List<SitePermissionEntity>,
     onBack: () -> Unit,
+    onOpenProfiles: () -> Unit,
+    onOpenThemeStudio: () -> Unit,
+    onOpenWebApps: () -> Unit,
     onOpenAdBlockDashboard: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenPluginsExtensions: () -> Unit,
@@ -93,6 +100,8 @@ fun SettingsScreen(
     onSetToolbarOrder: (List<ToolbarActionItem>) -> Unit,
     onSetSearchEngine: (String) -> Unit,
     onSetCustomSearchTemplate: (String) -> Unit,
+    onSetTranslateTargetLang: (String) -> Unit,
+    onSetAutoTranslate: (Boolean) -> Unit,
     onSetHttpsFirst: (Boolean) -> Unit,
     onSetBlockThirdPartyCookies: (Boolean) -> Unit,
     onSetAntiFingerprinting: (Boolean) -> Unit,
@@ -122,6 +131,7 @@ fun SettingsScreen(
     var showCustomSearchDialog by remember { mutableStateOf(false) }
     var showWorkspaceDialog by remember { mutableStateOf(false) }
     var showWorkspaceRulesDialog by remember { mutableStateOf(false) }
+    var showTranslateLangDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = palette.bgPrimary,
@@ -146,6 +156,18 @@ fun SettingsScreen(
                 }
             }
 
+            // 0. Profiles
+            item {
+                SettingsSection("Browser Profiles") {
+                    SettingsActionRow(
+                        title = "Active Profile: $activeProfileName",
+                        subtitle = "$profilesCount profile(s) · Isolated cookies, history, bookmarks, search & theme",
+                        onClick = onOpenProfiles,
+                        testTag = "settings_profiles",
+                    )
+                }
+            }
+
             // 1. General
             item {
                 SettingsSection("1. General") {
@@ -161,14 +183,38 @@ fun SettingsScreen(
                         checked = prefs.openExternalLinksInMono,
                         onCheckedChange = onSetOpenExternalLinks,
                     )
+                    SettingsActionRow(
+                        title = "Installed Web Apps",
+                        subtitle = "$webAppsCount home screen shortcut(s) in this profile",
+                        onClick = onOpenWebApps,
+                        testTag = "settings_webapps",
+                    )
+                    SettingsActionRow(
+                        title = "Translation Target Language",
+                        subtitle = "${TranslateLanguage.findByCode(prefs.translateTargetLang).name} (${TranslateLanguage.findByCode(prefs.translateTargetLang).nativeName})",
+                        onClick = { showTranslateLangDialog = true },
+                        testTag = "settings_translate_language",
+                    )
+                    SettingsSwitchRow(
+                        title = "Auto-Translate Foreign Pages",
+                        subtitle = "Automatically translate pages to ${TranslateLanguage.findByCode(prefs.translateTargetLang).name}",
+                        checked = prefs.autoTranslateEnabled,
+                        onCheckedChange = onSetAutoTranslate,
+                    )
                 }
             }
 
             // 2. Appearance
             item {
-                SettingsSection("2. Appearance") {
+                SettingsSection("2. Appearance & Theme Studio") {
+                    SettingsActionRow(
+                        title = "Theme Studio & Wallpapers",
+                        subtitle = "${prefs.activeThemeDefinition.name} · ${prefs.homepageBgStyle.label}",
+                        onClick = onOpenThemeStudio,
+                        testTag = "settings_theme_studio",
+                    )
                     SettingsChoiceRow(
-                        title = "Theme",
+                        title = "Theme Mode",
                         options = ThemeMode.entries.map { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
                         selectedIndex = ThemeMode.entries.indexOf(prefs.themeMode),
                         onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
@@ -179,11 +225,12 @@ fun SettingsScreen(
                         selectedIndex = if (prefs.addressBarPosition == AddressBarPosition.TOP) 0 else 1,
                         onSelect = { onSetAddressBarPos(if (it == 0) AddressBarPosition.TOP else AddressBarPosition.BOTTOM) },
                     )
+                    val quickBgOptions = listOf(HomepageBgStyle.PURE_BLACK, HomepageBgStyle.MATTE_GRID, HomepageBgStyle.SUBTLE_HORIZON)
                     SettingsChoiceRow(
-                        title = "Homepage Background",
-                        options = listOf("Pure Black", "Matte Grid", "Horizon"),
-                        selectedIndex = HomepageBgStyle.entries.indexOf(prefs.homepageBgStyle),
-                        onSelect = { onSetHomepageBgStyle(HomepageBgStyle.entries[it]) },
+                        title = "Quick Background",
+                        options = listOf("Solid", "Matte Grid", "Gradient"),
+                        selectedIndex = quickBgOptions.indexOf(prefs.homepageBgStyle).coerceAtLeast(0),
+                        onSelect = { onSetHomepageBgStyle(quickBgOptions[it]) },
                     )
                     SettingsSwitchRow(
                         title = "Compact Browsing Mode",
@@ -732,6 +779,46 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showPermissionsDialog = false }) { Text("Close", color = palette.textPrimary) }
+            },
+        )
+    }
+
+    if (showTranslateLangDialog) {
+        AlertDialog(
+            onDismissRequest = { showTranslateLangDialog = false },
+            containerColor = palette.bgElevated,
+            title = { Text("Target Translation Language", color = palette.textPrimary) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                ) {
+                    items(TranslateLanguage.ALL.size) { idx ->
+                        val lang = TranslateLanguage.ALL[idx]
+                        val selected = lang.code.equals(prefs.translateTargetLang, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSetTranslateTargetLang(lang.code)
+                                    showTranslateLangDialog = false
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("${lang.name} (${lang.nativeName})", color = palette.textPrimary)
+                            if (selected) {
+                                Icon(Icons.Default.Check, contentDescription = "Selected", tint = palette.accent)
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTranslateLangDialog = false }) { Text("Close", color = palette.textPrimary) }
             },
         )
     }

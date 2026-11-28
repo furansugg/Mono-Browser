@@ -4,12 +4,37 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+@Entity(tableName = "browser_profiles")
+data class BrowserProfileEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val avatarSymbol: String = "M",
+    val avatarImagePath: String? = null,
+    val isDefault: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "web_apps",
+    indices = [Index(value = ["profileId"]), Index(value = ["profileId", "url"], unique = true)]
+)
+data class WebAppEntity(
+    @PrimaryKey val id: String,
+    val profileId: String = "default",
+    val url: String,
+    val title: String,
+    val iconPath: String? = null,
+    val pinnedToHomeScreen: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 @Entity(
     tableName = "bookmarks",
-    indices = [Index(value = ["url"], unique = true)]
+    indices = [Index(value = ["profileId", "url"], unique = true), Index(value = ["profileId"])]
 )
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: String = "default",
     val url: String,
     val title: String,
     val folder: String = "Bookmarks",
@@ -19,10 +44,11 @@ data class BookmarkEntity(
 
 @Entity(
     tableName = "history",
-    indices = [Index(value = ["url"], unique = true), Index(value = ["visitedAt"])]
+    indices = [Index(value = ["profileId", "url"], unique = true), Index(value = ["profileId", "visitedAt"])]
 )
 data class HistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: String = "default",
     val url: String,
     val title: String,
     val visitedAt: Long = System.currentTimeMillis(),
@@ -53,9 +79,13 @@ data class DownloadEntity(
     val supportsRange: Boolean = false,
 )
 
-@Entity(tableName = "workspaces")
+@Entity(
+    tableName = "workspaces",
+    indices = [Index(value = ["profileId"])]
+)
 data class WorkspaceEntity(
     @PrimaryKey val id: String,
+    val profileId: String = "default",
     val name: String,
     val iconName: String = "layers",
     val sortOrder: Int = 0,
@@ -64,10 +94,11 @@ data class WorkspaceEntity(
 
 @Entity(
     tableName = "saved_tabs",
-    indices = [Index(value = ["workspaceId"])]
+    indices = [Index(value = ["profileId", "workspaceId"])]
 )
 data class SavedTabEntity(
     @PrimaryKey val id: String,
+    val profileId: String = "default",
     val workspaceId: String,
     val url: String,
     val title: String,
@@ -85,9 +116,13 @@ enum class PermissionState {
     BLOCK,
 }
 
-@Entity(tableName = "site_permissions")
+@Entity(
+    tableName = "site_permissions",
+    primaryKeys = ["profileId", "host"]
+)
 data class SitePermissionEntity(
-    @PrimaryKey val host: String,
+    val profileId: String = "default",
+    val host: String,
     val adBlockEnabled: Boolean = true,
     val thirdPartyCookiesAllowed: Boolean = false,
     val allowJavaScript: Boolean = true,
@@ -99,9 +134,13 @@ data class SitePermissionEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "workspace_rules")
+@Entity(
+    tableName = "workspace_rules",
+    indices = [Index(value = ["profileId"])]
+)
 data class WorkspaceRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: String = "default",
     val domainPattern: String,
     val workspaceId: String,
     val createdAt: Long = System.currentTimeMillis(),

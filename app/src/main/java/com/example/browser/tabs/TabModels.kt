@@ -7,6 +7,7 @@ import java.util.UUID
 
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
+    val profileId: String = "default",
     val workspaceId: String,
     val url: String = "",
     val title: String = "New Tab",
@@ -27,6 +28,9 @@ data class BrowserTab(
     val loadDurationMs: Long = 0L,
     val requestCount: Int = 0,
     val articleDetected: Boolean = false,
+    val isTranslated: Boolean = false,
+    val isTranslating: Boolean = false,
+    val translatedLanguage: String? = null,
     val lastAccessedAt: Long = System.currentTimeMillis(),
     val sortOrder: Int = 0,
 ) {
@@ -34,6 +38,7 @@ data class BrowserTab(
 
     fun toSavedEntity(): SavedTabEntity = SavedTabEntity(
         id = id,
+        profileId = profileId,
         workspaceId = workspaceId,
         url = url,
         title = title,
@@ -47,6 +52,7 @@ data class BrowserTab(
 }
 
 data class ClosedTabRecord(
+    val profileId: String = "default",
     val workspaceId: String,
     val url: String,
     val title: String,
@@ -56,10 +62,16 @@ data class ClosedTabRecord(
 )
 
 object DefaultWorkspaces {
-    fun list(): List<WorkspaceEntity> = listOf(
-        WorkspaceEntity(id = "personal", name = "Personal", iconName = "home", sortOrder = 0, isDefault = true),
-        WorkspaceEntity(id = "work", name = "Work", iconName = "work", sortOrder = 1, isDefault = false),
-        WorkspaceEntity(id = "school", name = "School", iconName = "school", sortOrder = 2, isDefault = false),
-        WorkspaceEntity(id = "research", name = "Research", iconName = "science", sortOrder = 3, isDefault = false),
-    )
+    fun personalIdFor(profileId: String): String =
+        if (profileId == "default") "personal" else "${profileId}_personal"
+
+    fun list(profileId: String = "default"): List<WorkspaceEntity> {
+        val prefix = if (profileId == "default") "" else "${profileId}_"
+        return listOf(
+            WorkspaceEntity(id = "${prefix}personal", profileId = profileId, name = "Personal", iconName = "home", sortOrder = 0, isDefault = true),
+            WorkspaceEntity(id = "${prefix}work", profileId = profileId, name = "Work", iconName = "work", sortOrder = 1, isDefault = false),
+            WorkspaceEntity(id = "${prefix}school", profileId = profileId, name = "School", iconName = "school", sortOrder = 2, isDefault = false),
+            WorkspaceEntity(id = "${prefix}research", profileId = profileId, name = "Research", iconName = "science", sortOrder = 3, isDefault = false),
+        )
+    }
 }

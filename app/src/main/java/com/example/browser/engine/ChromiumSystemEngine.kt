@@ -18,7 +18,9 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.browser.adblock.AdBlockEngine
 import com.example.browser.adblock.ResourceType
@@ -63,6 +65,7 @@ class ChromiumWebViewPool(
     private val onPopupBlocked: (url: String?) -> Unit,
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>?, Array<String>) -> Unit,
     private val onOpenInNewTab: (url: String, isPrivate: Boolean) -> Unit,
+    private val onPageFinishedForTranslate: (tabId: String, url: String) -> Unit = { _, _ -> },
 ) {
     private val sessions = ConcurrentHashMap<String, ChromiumWebViewSession>()
     private val siteJsCache = ConcurrentHashMap<String, Boolean>()
@@ -92,6 +95,7 @@ class ChromiumWebViewPool(
 
     fun getOrCreateSession(
         tabId: String,
+        profileId: String,
         isPrivate: Boolean,
         initialDesktopMode: Boolean,
     ): ChromiumWebViewSession {
@@ -100,6 +104,7 @@ class ChromiumWebViewPool(
                 context = context,
                 pool = this,
                 tabId = tabId,
+                profileId = profileId,
                 isPrivate = isPrivate,
                 initialDesktopMode = initialDesktopMode,
                 adBlockEngine = adBlockEngine,
@@ -114,6 +119,7 @@ class ChromiumWebViewPool(
                 onPopupBlocked = onPopupBlocked,
                 onFileChooserRequested = onFileChooserRequested,
                 onOpenInNewTab = { url -> onOpenInNewTab(url, isPrivate) },
+                onPageFinishedForTranslate = { url -> onPageFinishedForTranslate(tabId, url) },
             )
         }
     }
@@ -128,14 +134,34 @@ class ChromiumWebViewPool(
         sessions.remove(tabId)?.destroy()
     }
 
-    fun clearAllBrowsingData(clearCookies: Boolean, clearCache: Boolean) {
+    fun clearAllBrowsingData(profileId: String, clearCookies: Boolean, clearCache: Boolean) {
         if (clearCookies) {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-            WebStorage.getInstance().deleteAllData()
+            val multiProfileSupported = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            if (multiProfileSupported) {
+                runCatching {
+                    val webProfile = ProfileStore.getInstance().getProfile("mono_prof_$profileId")
+                    webProfile?.cookieManager?.removeAllCookies(null)
+                    webProfile?.cookieManager?.flush()
+                    webProfile?.webStorage?.deleteAllData()
+                }
+            }
+            if (!multiProfileSupported || profileId == "default") {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+            }
         }
         if (clearCache) {
-            sessions.values.forEach { it.webView.clearCache(true) }
+            sessions.values.filter { it.profileId == profileId }.forEach { it.webView.clearCache(true) }
+        }
+    }
+
+    fun deleteWebViewProfile(profileId: String) {
+        if (profileId == "default") return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching {
+                ProfileStore.getInstance().deleteProfile("mono_prof_$profileId")
+            }
         }
     }
 
@@ -149,6 +175,7 @@ class ChromiumWebViewSession(
     private val context: Context,
     private val pool: ChromiumWebViewPool,
     override val tabId: String,
+    val profileId: String,
     override val isPrivate: Boolean,
     initialDesktopMode: Boolean,
     private val adBlockEngine: AdBlockEngine,
@@ -163,6 +190,7 @@ class ChromiumWebViewSession(
     private val onPopupBlocked: (url: String?) -> Unit,
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>?, Array<String>) -> Unit,
     private val onOpenInNewTab: (url: String) -> Unit,
+    private val onPageFinishedForTranslate: (url: String) -> Unit,
 ) : EngineSession {
 
     val webView: WebView = WebView(context)
@@ -183,8 +211,24 @@ class ChromiumWebViewSession(
         applySettings(getPrefs())
     }
 
+    private fun activeCookieManager(): CookieManager {
+        if (!isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching {
+                return ProfileStore.getInstance().getOrCreateProfile("mono_prof_$profileId").cookieManager
+            }
+        }
+        return CookieManager.getInstance()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
+        if (!isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching {
+                val webProfileName = "mono_prof_$profileId"
+                ProfileStore.getInstance().getOrCreateProfile(webProfileName)
+                WebViewCompat.setProfile(webView, webProfileName)
+            }
+        }
         webView.apply {
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false
@@ -256,7 +300,7 @@ class ChromiumWebViewSession(
                         if (request.isForMainFrame) {
                             // Apply per-site JS & Cookie policies before navigation
                             view?.settings?.javaScriptEnabled = pool.isJavaScriptAllowedForHost(host)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(
+                            activeCookieManager().setAcceptThirdPartyCookies(
                                 webView,
                                 !isPrivate && pool.areThirdPartyCookiesAllowedForHost(host),
                             )
@@ -328,7 +372,7 @@ class ChromiumWebViewSession(
 
                     // Ensure per-site JS & cookie isolation is enforced even on redirects
                     view?.settings?.javaScriptEnabled = pool.isJavaScriptAllowedForHost(currentMainHost)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(
+                    activeCookieManager().setAcceptThirdPartyCookies(
                         webView,
                         !isPrivate && pool.areThirdPartyCookiesAllowedForHost(currentMainHost),
                     )
@@ -343,6 +387,9 @@ class ChromiumWebViewSession(
                             canGoForward = view?.canGoForward() ?: false,
                             errorDescription = null,
                             articleDetected = false,
+                            isTranslated = false,
+                            isTranslating = false,
+                            translatedLanguage = null,
                         )
                     }
                 }
@@ -393,6 +440,7 @@ class ChromiumWebViewSession(
 
                     if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
                         onPageCommitted(safeUrl, title)
+                        onPageFinishedForTranslate(safeUrl)
                     }
                 }
 
@@ -479,7 +527,7 @@ class ChromiumWebViewSession(
                     if (origin == null || callback == null) return
                     val host = BrowserUrlUtils.extractHost(origin).ifBlank { origin }
                     scope.launch(Dispatchers.IO) {
-                        val saved = sitePermissionDao.getByHost(host)
+                        val saved = sitePermissionDao.getByHost(profileId, host)
                         if (saved?.location == PermissionState.BLOCK.name) {
                             launch(Dispatchers.Main) { callback.invoke(origin, false, false) }
                         } else {
@@ -677,6 +725,10 @@ class ChromiumWebViewSession(
         }
     }
 
+    override fun runJavaScript(script: String, onResult: (String?) -> Unit) {
+        webView.evaluateJavascript(script, onResult)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun applySettings(prefs: BrowserPreferencesState) {
         val host = currentMainHost.ifBlank { BrowserUrlUtils.extractHost(webView.url.orEmpty()) }
@@ -690,7 +742,7 @@ class ChromiumWebViewSession(
             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
 
-        val cookieManager = CookieManager.getInstance()
+        val cookieManager = activeCookieManager()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(
             webView,

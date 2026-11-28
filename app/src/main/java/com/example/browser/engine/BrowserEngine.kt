@@ -23,6 +23,9 @@ data class EngineTabRuntimeState(
     val loadDurationMs: Long = 0L,
     val requestCount: Int = 0,
     val articleDetected: Boolean = false,
+    val isTranslated: Boolean = false,
+    val isTranslating: Boolean = false,
+    val translatedLanguage: String? = null,
 )
 
 data class EngineDownloadRequest(
@@ -75,6 +78,7 @@ interface EngineSession {
     fun extractTableOfContents(onResult: (List<TocHeading>) -> Unit)
     fun scrollToTocIndex(index: Int)
     fun saveWebArchive(filePath: String, onSaved: (String?) -> Unit)
+    fun runJavaScript(script: String, onResult: (String?) -> Unit)
     fun applySettings(prefs: BrowserPreferencesState)
     fun destroy()
 }

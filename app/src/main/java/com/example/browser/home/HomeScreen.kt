@@ -1,5 +1,6 @@
 package com.example.browser.home
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,15 +28,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -47,12 +53,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,21 +75,27 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.browser.adblock.AdBlockStatsSnapshot
 import com.example.browser.engine.BrowserUrlUtils
+import com.example.browser.storage.BgImageScaleMode
 import com.example.browser.storage.BookmarkEntity
 import com.example.browser.storage.BrowserPreferencesState
+import com.example.browser.storage.BrowserProfileEntity
 import com.example.browser.storage.HistoryEntity
 import com.example.browser.storage.HomepageBgStyle
+import com.example.browser.storage.SearchEnginePreset
 import com.example.ui.theme.MonoTheme
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun MonoHomeScreen(
     prefs: BrowserPreferencesState,
+    activeProfile: BrowserProfileEntity?,
     isPrivateTab: Boolean,
     adBlockStats: AdBlockStatsSnapshot,
     shortcuts: List<BookmarkEntity>,
     recentHistory: List<HistoryEntity>,
     onNavigateUrl: (String) -> Unit,
+    onSelectSearchEngine: (String) -> Unit,
     onAddShortcut: (String, String) -> Unit,
     onRemoveShortcut: (BookmarkEntity) -> Unit,
     onOpenBookmarks: () -> Unit,
@@ -84,13 +103,21 @@ fun MonoHomeScreen(
     onOpenDownloads: () -> Unit,
     onOpenPrivateTab: () -> Unit,
     onOpenAdBlockDashboard: () -> Unit,
+    onOpenProfiles: () -> Unit,
+    onOpenThemeStudio: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = MonoTheme.palette
+    val uiConfig = MonoTheme.uiConfig
+    val corner = uiConfig.effectiveCornerDp
     var searchInput by remember { mutableStateOf("") }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var searchEngineMenuOpen by remember { mutableStateOf(false) }
 
     val baseBg = if (isPrivateTab) palette.privateSurface else palette.bgPrimary
+    val wallpaperBitmap = remember(prefs.bgImagePath) {
+        prefs.bgImagePath?.takeIf { File(it).exists() }?.let { BitmapFactory.decodeFile(it) }
+    }
 
     Box(
         modifier = modifier
@@ -100,7 +127,7 @@ fun MonoHomeScreen(
                 when (prefs.homepageBgStyle) {
                     HomepageBgStyle.MATTE_GRID -> {
                         val step = 32.dp.toPx()
-                        val dotColor = palette.border.copy(alpha = 0.32f)
+                        val dotColor = palette.border.copy(alpha = 0.34f)
                         var x = step
                         while (x < size.width) {
                             var y = step
@@ -114,31 +141,211 @@ fun MonoHomeScreen(
 
                     HomepageBgStyle.SUBTLE_HORIZON -> {
                         drawRect(
-                            brush = Brush.radialGradient(
+                            brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    palette.bgElevated.copy(alpha = 0.55f),
-                                    Color.Transparent,
+                                    Color(prefs.bgGradColor1),
+                                    Color(prefs.bgGradColor2),
                                 ),
-                                center = Offset(size.width / 2f, size.height * 0.25f),
-                                radius = size.maxDimension * 0.6f,
                             )
                         )
                     }
 
-                    HomepageBgStyle.PURE_BLACK -> Unit
+                    HomepageBgStyle.TRI_GRADIENT -> {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(prefs.bgGradColor1),
+                                    Color(prefs.bgGradColor2),
+                                    Color(prefs.bgGradColor3),
+                                ),
+                            )
+                        )
+                    }
+
+                    HomepageBgStyle.GEOMETRIC_LINES -> {
+                        val stroke = 1.dp.toPx()
+                        val lineColor = palette.accent.copy(alpha = 0.08f)
+                        val spacing = 56.dp.toPx()
+                        var offset = -size.height
+                        while (offset < size.width + size.height) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(offset, 0f),
+                                end = Offset(offset + size.height, size.height),
+                                strokeWidth = stroke,
+                            )
+                            offset += spacing
+                        }
+                        drawCircle(
+                            color = lineColor,
+                            radius = size.minDimension * 0.42f,
+                            center = Offset(size.width * 0.5f, size.height * 0.34f),
+                            style = Stroke(width = stroke),
+                        )
+                    }
+
+                    HomepageBgStyle.MINIMAL_WAVES -> {
+                        val waveColor = palette.accent.copy(alpha = 0.07f)
+                        for (i in 0..3) {
+                            val baseY = size.height * (0.28f + i * 0.16f)
+                            val path = Path().apply {
+                                moveTo(0f, baseY)
+                                cubicTo(
+                                    size.width * 0.3f, baseY - 50.dp.toPx(),
+                                    size.width * 0.7f, baseY + 50.dp.toPx(),
+                                    size.width, baseY - 12.dp.toPx(),
+                                )
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            drawPath(path = path, color = waveColor)
+                        }
+                    }
+
+                    HomepageBgStyle.GLASSMORPHISM -> {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(palette.accent.copy(alpha = 0.16f), Color.Transparent),
+                                center = Offset(size.width * 0.2f, size.height * 0.22f),
+                                radius = size.minDimension * 0.55f,
+                            ),
+                            center = Offset(size.width * 0.2f, size.height * 0.22f),
+                            radius = size.minDimension * 0.55f,
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(palette.textSecondary.copy(alpha = 0.15f), Color.Transparent),
+                                center = Offset(size.width * 0.85f, size.height * 0.65f),
+                                radius = size.minDimension * 0.5f,
+                            ),
+                            center = Offset(size.width * 0.85f, size.height * 0.65f),
+                            radius = size.minDimension * 0.5f,
+                        )
+                    }
+
+                    HomepageBgStyle.PURE_BLACK,
+                    HomepageBgStyle.CUSTOM_IMAGE -> Unit
                 }
             },
         contentAlignment = Alignment.TopCenter,
     ) {
+        if (!isPrivateTab && prefs.homepageBgStyle == HomepageBgStyle.CUSTOM_IMAGE && wallpaperBitmap != null) {
+            Image(
+                bitmap = wallpaperBitmap.asImageBitmap(),
+                contentDescription = "Custom homepage wallpaper",
+                contentScale = if (prefs.bgImageScaleMode == BgImageScaleMode.COVER) ContentScale.Crop else ContentScale.Fit,
+                alignment = BiasAlignment(prefs.bgImageOffsetX, prefs.bgImageOffsetY),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(prefs.bgOpacity)
+                    .then(if (prefs.bgBlurDp > 0.5f) Modifier.blur(prefs.bgBlurDp.dp) else Modifier),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = prefs.bgDimAlpha)),
+            )
+        } else if (!isPrivateTab && prefs.bgDimAlpha > 0f && prefs.homepageBgStyle in listOf(
+                HomepageBgStyle.SUBTLE_HORIZON,
+                HomepageBgStyle.TRI_GRADIENT,
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = prefs.bgDimAlpha * 0.45f)),
+            )
+        }
+
         Column(
             modifier = Modifier
                 .widthIn(max = 600.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = (24f * uiConfig.spacingDensity.scale).dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(16.dp))
+            // Top bar: Profile switcher pill + Theme Studio quick shortcut
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val avatarBmp = remember(activeProfile?.avatarImagePath) {
+                    activeProfile?.avatarImagePath?.takeIf { File(it).exists() }?.let { BitmapFactory.decodeFile(it) }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenProfiles)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("home_profile_chip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (avatarBmp != null) {
+                            Image(
+                                bitmap = avatarBmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                text = activeProfile?.avatarSymbol?.ifBlank { "M" } ?: "M",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = palette.onAccent,
+                            )
+                        }
+                    }
+                    Text(
+                        text = activeProfile?.name ?: "Default Profile",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenThemeStudio)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("home_theme_studio_chip"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Theme Studio",
+                            tint = MonoTheme.iconTint(),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Themes",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             // Brand header
             Image(
@@ -159,7 +366,7 @@ fun MonoHomeScreen(
                 color = palette.textSecondary,
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Privacy Shield Status Pill
             Row(
@@ -176,7 +383,7 @@ fun MonoHomeScreen(
                 Icon(
                     imageVector = Icons.Filled.Shield,
                     contentDescription = null,
-                    tint = palette.textPrimary,
+                    tint = MonoTheme.iconTint(),
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
@@ -190,9 +397,9 @@ fun MonoHomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
-            // Centered Search Bar
+            // Centered Search Bar with 1-tap Search Engine Switcher
             OutlinedTextField(
                 value = searchInput,
                 onValueChange = { searchInput = it },
@@ -207,6 +414,62 @@ fun MonoHomeScreen(
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = palette.textSecondary)
                 },
+                trailingIcon = {
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgElevated)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .clickable { searchEngineMenuOpen = true }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .testTag("home_search_engine_switcher"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = prefs.activeSearchEngine.displayName.substringBefore(" "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textPrimary,
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Switch search engine",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = searchEngineMenuOpen,
+                            onDismissRequest = { searchEngineMenuOpen = false },
+                        ) {
+                            SearchEnginePreset.entries.forEach { preset ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(preset.displayName, color = palette.textPrimary)
+                                            if (prefs.searchEngineId == preset.id) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        onSelectSearchEngine(preset.id)
+                                        searchEngineMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
@@ -218,7 +481,7 @@ fun MonoHomeScreen(
                         }
                     }
                 ),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(corner),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("home_search_input"),
@@ -260,7 +523,7 @@ fun MonoHomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(26.dp))
 
             // Homepage Shortcuts Section
             Row(
@@ -297,9 +560,9 @@ fun MonoHomeScreen(
                     Column(
                         modifier = Modifier
                             .width(82.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(corner))
                             .background(palette.bgCard)
-                            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(corner))
                             .combinedClickable(
                                 onClick = { onNavigateUrl(shortcut.url) },
                                 onLongClick = { onRemoveShortcut(shortcut) },
@@ -335,9 +598,9 @@ fun MonoHomeScreen(
                 Column(
                     modifier = Modifier
                         .width(82.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(corner))
                         .background(palette.bgSecondary)
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                        .border(1.dp, palette.border, RoundedCornerShape(corner))
                         .clickable { showAddShortcutDialog = true }
                         .padding(vertical = 12.dp, horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -367,7 +630,7 @@ fun MonoHomeScreen(
             }
 
             if (prefs.showRecentlyVisitedOnHome && !isPrivateTab && recentHistory.isNotEmpty()) {
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(26.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "Recently Visited",
@@ -379,9 +642,9 @@ fun MonoHomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(corner))
                         .background(palette.bgCard)
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
+                        .border(1.dp, palette.border, RoundedCornerShape(corner)),
                 ) {
                     recentHistory.take(5).forEachIndexed { idx, item ->
                         Row(
@@ -492,11 +755,12 @@ private fun HomeQuickChip(
     testTag: String,
 ) {
     val palette = MonoTheme.palette
+    val corner = MonoTheme.uiConfig.effectiveCornerDp
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(corner))
             .background(palette.bgCard)
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .border(1.dp, palette.border, RoundedCornerShape(corner))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag(testTag),
@@ -506,7 +770,7 @@ private fun HomeQuickChip(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = palette.textSecondary,
+            tint = MonoTheme.iconTint(isPrimary = false),
             modifier = Modifier.size(15.dp),
         )
         Text(

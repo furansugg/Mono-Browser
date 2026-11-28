@@ -105,3 +105,26 @@ val MonoTypography = Typography(
         lineHeight = 14.sp,
     ),
 )
+
+fun scaledMonoTypography(scale: Float): Typography {
+    val s = scale.coerceIn(0.85f, 1.35f)
+    if (kotlin.math.abs(s - 1f) < 0.01f) return MonoTypography
+    fun TextStyle.scaled(): TextStyle = copy(
+        fontSize = (fontSize.value * s).sp,
+        lineHeight = (lineHeight.value * s).sp,
+    )
+    return MonoTypography.copy(
+        displaySmall = MonoTypography.displaySmall.scaled(),
+        headlineMedium = MonoTypography.headlineMedium.scaled(),
+        headlineSmall = MonoTypography.headlineSmall.scaled(),
+        titleLarge = MonoTypography.titleLarge.scaled(),
+        titleMedium = MonoTypography.titleMedium.scaled(),
+        titleSmall = MonoTypography.titleSmall.scaled(),
+        bodyLarge = MonoTypography.bodyLarge.scaled(),
+        bodyMedium = MonoTypography.bodyMedium.scaled(),
+        bodySmall = MonoTypography.bodySmall.scaled(),
+        labelLarge = MonoTypography.labelLarge.scaled(),
+        labelMedium = MonoTypography.labelMedium.scaled(),
+        labelSmall = MonoTypography.labelSmall.scaled(),
+    )
+}
