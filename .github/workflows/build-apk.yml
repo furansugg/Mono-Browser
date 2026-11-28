@@ -143,30 +143,45 @@ jobs:
           apk_file = os.environ.get("APK_FILE", f"{app_name}-v{app_version}.apk")
 
           sections = [
-              f"[![Open Source](https://img.shields.io/badge/Open%20Source-Apache%202.0-101010?style=flat-square)](https://github.com/{repo})",
+              f"[![Version](https://img.shields.io/badge/Mono%20Browser-{app_version}-101010?style=flat-square)](https://github.com/{repo})",
+              f"[![Open Source](https://img.shields.io/badge/Open%20Source-Apache%202.0-222222?style=flat-square)](https://github.com/{repo})",
+              "",
+              f"# Mono Browser {app_version}",
               "",
               f"Download **{apk_file}** from the **Assets** section below.",
               "",
           ]
 
+          # Include matching version notes from CHANGELOG.md when present
+          if os.path.exists("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as cl:
+                  cl_text = cl.read()
+              pattern = rf"(?ms)^##\s+Mono Browser\s+{re.escape(app_version)}\b.*?(?=^##\s+|\Z)"
+              m = re.search(pattern, cl_text)
+              if m:
+                  notes_block = re.sub(rf"^##\s+Mono Browser\s+{re.escape(app_version)}\s*\n?", "", m.group(0)).strip()
+                  if notes_block:
+                      sections.append(notes_block)
+                      sections.append("")
+
           if features:
-              sections.append("### ✨ What's New / New Features")
+              sections.append("### ✨ Commit Highlights — New Features")
               sections.extend(features)
               sections.append("")
 
           if improvements:
-              sections.append("### ⚡ Improvements & Performance")
+              sections.append("### ⚡ Commit Highlights — Improvements & Performance")
               sections.extend(improvements)
               sections.append("")
 
           if fixes:
-              sections.append("### 🐛 Bug Fixes & Stability")
+              sections.append("### 🐛 Commit Highlights — Bug Fixes & Stability")
               sections.extend(fixes)
               sections.append("")
 
           if not features and not improvements and not fixes:
               sections.append("### ✨ What's New / New Features")
-              sections.append(f"- Automated public release build of {app_name} v{app_version}.")
+              sections.append(f"- Automated public release build of Mono Browser {app_version}.")
               sections.append("")
 
           sections.append(f"**Target Commit:** `{commit_sha}`")
@@ -186,7 +201,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${APP_VERSION}-build-${{ github.run_number }}"
-          TITLE="${APP_NAME} v${APP_VERSION} (Build #${{ github.run_number }})"
+          TITLE="Mono Browser ${APP_VERSION} (Build #${{ github.run_number }})"
           gh release create "$TAG" "${APK_FILE}" \
             --title "$TITLE" \
             --notes-file release_notes.md \

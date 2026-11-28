@@ -1,9 +1,10 @@
 <div align="center">
 
-# 📱 Mono Browser
+# 📱 Mono Browser 1.1
 
 **Browse without the clutter.**
 
+[![Version](https://img.shields.io/badge/Version-1.1-FFFFFF?style=for-the-badge&labelColor=101010)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B-101010?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![License](https://img.shields.io/badge/License-Apache%202.0-222222?style=for-the-badge)](LICENSE)
 [![Built With](https://img.shields.io/badge/Jetpack%20Compose-Material%203-292929?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
@@ -13,15 +14,28 @@
 
 ---
 
+## 🆕 What's New in Mono Browser 1.1
+
+Update **1.1** expands Mono Browser with true multi-profile isolation, installable home-screen web apps, layout-preserving page translation, and full per-profile visual customization:
+
+- **👤 Multiple Browser Profiles** — Create unlimited independent profiles with custom names and avatars or personal photos. Each profile maintains its own isolated search engine, browsing history, bookmarks, cookies & website sessions, tabs, workspaces, site permissions, and theme settings.
+- **📲 Web App Installer** — Pin websites directly to the Android home screen as app-like shortcuts with custom names and saved icons, launch them in a clean standalone window, and rename, re-pin, or remove shortcuts from the Web Apps manager.
+- **🌐 Built-in Page Translator** — Translate entire webpages across 20 languages while preserving the original page layout, switch back and forth between original and translated text in one tap, or enable automatic translation per profile.
+- **🎨 Theme Studio, Custom Themes & Photo Wallpapers** — Choose from 8 built-in Mono themes, design your own theme (custom colors, panel transparency, corner radius, blur intensity, JSON export/import), set personal homepage wallpapers from device photos with live preview, Cover/Contain scaling, X/Y positioning, blur, and dim controls, customize toolbar & icon styles, and switch search engines in one tap directly from the homepage or menu.
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+
+---
+
 ## 📖 About The App
 
 **Mono Browser** is a lightweight, minimalist, privacy-focused Android web browser from the **Mono Ecosystem**, inspired by the workspace productivity of **Zen Browser** and the distraction-free simplicity of **Helium Browser**.
 
-Designed around a crisp monochrome palette (`#101010` obsidian dark, `#181818` surface, `#222222` cards, and a full Light/System theme option), Mono Browser strips away news feeds, shopping widgets, sponsored tiles, and telemetry so you can focus strictly on the web.
+Designed around a crisp monochrome foundation (`#101010` obsidian dark, `#181818` surface, `#222222` cards, and full custom theming per profile), Mono Browser strips away news feeds, shopping widgets, sponsored tiles, and telemetry so you can focus strictly on the web.
 
 - **100% Free & Open Source** — No subscriptions, no paywalls, and no paid customization locks.
 - **Privacy by Default** — Built-in EasyList & EasyPrivacy network filtering, URL tracking parameter stripping, third-party cookie blocking, and zero browsing telemetry.
-- **No Mandatory Accounts** — Your workspaces, bookmarks, history, permissions, and downloads remain strictly local on your device.
+- **No Mandatory Accounts** — Your profiles, workspaces, bookmarks, history, permissions, and downloads remain strictly local on your device.
 
 ---
 
@@ -49,6 +63,20 @@ Designed around a crisp monochrome palette (`#101010` obsidian dark, `#181818` s
 ---
 
 ## ✨ Core Features
+
+### 👤 Multi-Profile Isolation *(New in 1.1)*
+- **Unlimited Profiles** — Separate *Personal*, *Work*, or family/project profiles cleanly inside one browser.
+- **Independent Storage & Sessions** — Separate Room-scoped bookmarks, history, tabs, workspaces, site permissions, DataStore settings, and Chromium `WebView` cookie/session profiles.
+- **1-Tap Search Engine Switcher** — Pick Google, DuckDuckGo, Bing, Brave Search, Startpage, or Qwant independently per profile right from the homepage search bar or browser menu.
+
+### 📲 Web App Installer & 🌐 Page Translator *(New in 1.1)*
+- **Home Screen Web Apps** — Pin any site via `ShortcutManagerCompat` with a custom label and cached icon, open it in standalone mode, and manage all installed shortcuts in one place.
+- **20-Language Page Translator** — Layout-preserving DOM text translation supporting English, Spanish, French, German, Italian, Portuguese, Dutch, Russian, Japanese, Korean, Chinese (Simplified & Traditional), Arabic, Hindi, Turkish, Polish, Vietnamese, Indonesian, Thai, and Swedish, with instant original/translated toggle and optional auto-translate.
+
+### 🎨 Theme Studio & Custom Image Backgrounds *(New in 1.1)*
+- **8 Built-in Presets** — *Mono Black*, *Mono Graphite*, *Mono Light*, *Mono Midnight*, *Mono Emerald*, *Mono Violet*, *Mono Crimson*, and *Mono Sandstone*.
+- **Custom Theme Creator** — Customize background, toolbar, card, accent, and text colors, toggle dark/light polarity, tune transparency, corner radius, and blur intensity, and export/import themes as JSON.
+- **Homepage Wallpapers** — Select any photo via Android's zero-permission Photo Picker, preview live, adjust Cover/Contain fit, X/Y offset, blur, dim overlay, and opacity, or reset to default anytime.
 
 ### 🛡️ Built-in Ad & Tracker Blocker
 - **Network-Level Request Interception** (`shouldInterceptRequest`) blocking third-party ad networks, tracking scripts, analytics domains, tracking pixels, and known malvertising domains.
@@ -95,9 +123,9 @@ All 20 modules are optional, local-only, and scoped with explicit permission tag
 
 ## 📥 Quick Download & Installation
 
-### 1. Download the Latest APK
+### 1. Download Mono Browser 1.1 APK
 1. Open the **[Releases](../../releases/latest)** page on this GitHub repository.
-2. Under **Assets**, tap the latest APK file (for example, `MonoBrowser-v1.0.apk`) to download it to your Android device.
+2. Under **Assets**, tap the latest APK file (`MonoBrowser-v1.1.apk`) to download it to your Android device.
 
 ### 2. Enable "Install Unknown Apps" on Android
 Because Mono Browser is distributed directly as an open-source APK outside Google Play:
@@ -114,17 +142,18 @@ Because Mono Browser is distributed directly as an open-source APK outside Googl
 
 | Component | Details |
 | :--- | :--- |
+| **Current Version** | **Mono Browser 1.1** (`versionCode 2`, `versionName "1.1"`) |
 | **Minimum Android** | Android 7.0 Nougat (API 24) |
 | **Target / Compile SDK** | Android 16 (API 36) |
 | **Language** | Kotlin |
 | **UI Framework** | Jetpack Compose + Material Design 3 |
-| **Browser Engine** | Modular `EngineSession` abstraction backed by Android Chromium System WebView (`androidx.webkit`) |
-| **Persistence** | Room Database (`bookmarks`, `history`, `downloads`, `workspaces`, `workspace_rules`, `saved_tabs`, `site_permissions`, `adblock`) + Jetpack DataStore |
-| **Networking & Utilities** | OkHttp, ZXing Core (offline QR generation), Kotlin Coroutines & Flow |
+| **Browser Engine** | Modular `EngineSession` abstraction backed by Android Chromium System WebView (`androidx.webkit` Multi-Profile) |
+| **Persistence** | Room Database (`profiles`, `web_apps`, `bookmarks`, `history`, `downloads`, `workspaces`, `workspace_rules`, `saved_tabs`, `site_permissions`, `adblock`) + Per-Profile Jetpack DataStore |
+| **Networking & Utilities** | OkHttp (Downloads, Filter Subscriptions & Page Translation), ZXing Core (offline QR generation), Kotlin Coroutines & Flow |
 | **Build Toolchain** | Android Gradle Plugin `9.1.1`, Gradle `9.3.1`, Temurin JDK `17` |
 
 ### Architecture & Engine Notes
-Mono Browser keeps its UI, ad-blocking filter engine, workspaces, downloads, and add-on registry cleanly decoupled behind `EngineSession`. In this reproducible Gradle build, `ChromiumWebViewPool` uses Android's Chromium-backed System WebView (`android.webkit.WebView` + `androidx.webkit`) for real Blink/V8 rendering and `shouldInterceptRequest` filtering while remaining ready for future native Cromite integration. First-party server-delivered ads may not be blockable without breaking site functionality, and Mono Browser never implements DRM circumvention or paywall bypassing.
+Mono Browser keeps its UI, multi-profile manager, ad-blocking filter engine, workspaces, translator, theme studio, downloads, and add-on registry cleanly decoupled behind `EngineSession`. In this reproducible Gradle build, `ChromiumWebViewPool` uses Android's Chromium-backed System WebView (`android.webkit.WebView` + `androidx.webkit`) for real Blink/V8 rendering, per-profile cookie isolation, and `shouldInterceptRequest` filtering while remaining ready for future native Cromite integration. First-party server-delivered ads may not be blockable without breaking site functionality, and Mono Browser never implements DRM circumvention or paywall bypassing.
 
 ---
 

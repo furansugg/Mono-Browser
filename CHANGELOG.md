@@ -1,17 +1,30 @@
 # Changelog
 
-## v1.1.0
-- Added **10 Built-in Optional Mono Plugins** (Cookie Banner Auto-Dismiss, AMP & Redirect De-Clutterer, Referrer Stripper, WebRTC IP Leak Guard, Auto-Reader Detector, Strict External App Blocker, Media Autoplay Blocker, Page Load & Request Meter, Floating Scroll-to-Top Pill, Strict Mixed-Content Blocker).
-- Added **10 Built-in Optional Sandboxed Extensions** (Mono OLED Dark Reader, Reading Time & Word Counter, Bionic Focus Reading Aid, Copy-Lock & Context Unlocker, Sticky Banner & Modal Killer, Page Table of Contents, Custom User-CSS Styler, Image Alt & Size Overlay, Outbound Link Indicator, High-Legibility Spacing).
-- Added Split-Screen Dual-Tab View, Address Bar tab-switch swipes, Bottom Toolbar swipe-up for Tab Overview, and `>` Command Palette in the omnibox.
-- Added URL Tracking Parameter Stripper, Pop-up & External Redirect Guards, Per-Site JavaScript & Cookie Isolation, Auto-Wipe on Exit, and One-Tap Burn Session.
-- Added Workspace Auto-Rules, Netscape HTML Bookmark Import/Export, `.mhtml` Offline Page Archiving, Offline QR Code Generator, and Private DNS system shortcut.
+## Mono Browser 1.1
+### ✨ New Features & Customization Update
+- **Multiple Browser Profiles**:
+  - Create, edit, switch, and delete unlimited independent browser profiles with custom names and avatars (preset symbols or personal photos via Android Photo Picker).
+  - Complete per-profile isolation for search engine preferences, browsing history, bookmarks, cookies & website sessions (`androidx.webkit` multi-profile storage), workspaces, open tabs, site permissions, and visual themes.
+- **Web App Installer**:
+  - Install supported websites to the Android home screen as app-like shortcuts with custom shortcut names and locally cached website icons.
+  - Manage installed Web Apps (launch in standalone app-like shell, rename, re-pin to home screen, or remove).
+- **Built-in Page Translator**:
+  - Translate entire webpages across 20 target languages while preserving original page layout via non-destructive DOM text-node patching.
+  - Toggle instantly between the original and translated page or enable optional per-profile automatic translation.
+- **Theme Studio, Custom Themes & Personal Image Wallpapers**:
+  - Added 8 built-in Mono themes (*Mono Black*, *Mono Graphite*, *Mono Light*, *Mono Midnight*, *Mono Emerald*, *Mono Violet*, *Mono Crimson*, *Mono Sandstone*).
+  - Added a full **Custom Theme Creator** (custom background, toolbar, card, accent, and text colors, dark/light polarity, panel transparency, corner radius, blur intensity, plus JSON export/import).
+  - Added 8 homepage background styles including **Personal Image Wallpapers** via device photo picker with live preview, Cover/Contain scaling, X/Y offset positioning, background blur, dim overlay, opacity slider, and one-tap reset.
+  - Added per-profile **Interface Customization** (toolbar appearance, monochrome vs. colored icon mode, UI font scale, button shapes, and spacing density) plus a **1-Tap Search Engine Switcher** on the homepage and browser menu.
 
-## v1.0.0
+---
+
+## Mono Browser 1.0
 - Initial open-source release of Mono Browser.
 - Monochrome black-and-grey UI (`#101010` / `#181818` / `#222222` / `#292929`) with Dark, Light, and System themes.
 - Built-in EasyList & EasyPrivacy compatible network filter engine + cosmetic CSS injection + local stats + custom subscriptions & allowlists.
-- Zen-inspired Workspaces, Horizontal Tab Strip, Vertical Tab Drawer/Rail, Tab Groups, Pinned Tabs, Private Tabs, and Recently Closed Tab restore.
-- Resumable HTTP Download Manager with Pause, Resume, Cancel, Open, Share, and MediaStore export.
-- Reader Mode with adjustable font size and 4 reading themes.
-- 9-section Settings hub, HTTPS-First, third-party cookie blocking, anti-fingerprinting mitigations, and per-site permissions.
+- **10 Built-in Optional Mono Plugins** (Cookie Banner Auto-Dismiss, AMP & Redirect De-Clutterer, Referrer Stripper, WebRTC IP Leak Guard, Auto-Reader Detector, Strict External App Blocker, Media Autoplay Blocker, Page Load & Request Meter, Floating Scroll-to-Top Pill, Strict Mixed-Content Blocker).
+- **10 Built-in Optional Sandboxed Extensions** (Mono OLED Dark Reader, Reading Time & Word Counter, Bionic Focus Reading Aid, Copy-Lock & Context Unlocker, Sticky Banner & Modal Killer, Page Table of Contents, Custom User-CSS Styler, Image Alt & Size Overlay, Outbound Link Indicator, High-Legibility Spacing).
+- Zen-inspired Workspaces, Workspace Auto-Rules, Split-Screen Dual-Tab View, Horizontal Tab Strip, Vertical Tab Drawer/Rail, Tab Groups, Pinned Tabs, Private Tabs, Recently Closed Tab restore, and `>` Command Palette.
+- URL Tracking Parameter Stripper, Pop-up & External Redirect Guards, Per-Site JavaScript & Cookie Isolation, Auto-Wipe on Exit, One-Tap Burn Session, HTTPS-First, and Private DNS shortcut.
+- Resumable HTTP Download Manager, Reader Mode, `.mhtml` Offline Page Archiving, Netscape HTML Bookmark Import/Export, and Offline QR Code Generator.
