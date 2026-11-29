@@ -9,6 +9,11 @@ import com.example.browser.bookmarks.BookmarkHtmlCodec
 import com.example.browser.downloads.formatByteCount
 import com.example.browser.extensions.AddonKind
 import com.example.browser.extensions.MonoAddonRegistry
+import com.example.browser.overlays.OverlayCalculatorMath
+import com.example.browser.overlays.OverlayCategory
+import com.example.browser.overlays.OverlayToolId
+import com.example.browser.overlays.OverlayUnitConverter
+import com.example.browser.overlays.UnitCategory
 import com.example.browser.privacy.PrivacyUrlSanitizer
 import com.example.browser.storage.BookmarkEntity
 import com.example.browser.storage.SearchEnginePreset
@@ -171,6 +176,30 @@ class AdBlockAndUrlTest {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Safari/537.36",
             com.example.browser.engine.ChromiumWebViewSession.buildDesktopUserAgent(clean),
         )
+    }
+
+    @Test
+    fun `overlay registry defines exactly 30 unique overlays across 3 categories`() {
+        val all = OverlayToolId.entries
+        assertEquals(30, all.size)
+        assertEquals((1..30).toSet(), all.map { it.number }.toSet())
+        assertEquals(10, all.count { it.category == OverlayCategory.NOTES_READING })
+        assertEquals(10, all.count { it.category == OverlayCategory.TIME_FOCUS })
+        assertEquals(10, all.count { it.category == OverlayCategory.QUICK_UTILITIES })
+    }
+
+    @Test
+    fun `overlay calculator math and unit converter evaluate accurately`() {
+        assertEquals("14", OverlayCalculatorMath.evaluate("2 + 3 * 4"))
+        assertEquals("20", OverlayCalculatorMath.evaluate("(2 + 3) * 4"))
+        assertEquals("2.5", OverlayCalculatorMath.evaluate("5 ÷ 2"))
+        assertEquals("Error", OverlayCalculatorMath.evaluate("10 / 0"))
+
+        assertEquals(1000.0, OverlayUnitConverter.convert(UnitCategory.LENGTH, 1.0, "km", "m"), 0.001)
+        assertEquals(212.0, OverlayUnitConverter.convert(UnitCategory.TEMPERATURE, 100.0, "°C", "°F"), 0.01)
+        assertEquals(273.15, OverlayUnitConverter.convert(UnitCategory.TEMPERATURE, 0.0, "°C", "K"), 0.01)
+        assertEquals(100.0, OverlayUnitConverter.convert(UnitCategory.WEIGHT, 100000.0, "g", "kg"), 0.001)
+        assertTrue(OverlayUnitConverter.convert(UnitCategory.CURRENCY, 10.0, "USD", "EUR") > 0.0)
     }
 }
 

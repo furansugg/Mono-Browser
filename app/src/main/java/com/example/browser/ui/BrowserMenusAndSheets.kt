@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddToHomeScreen
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
@@ -299,6 +300,7 @@ fun BrowserMenuSheet(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenPluginsExtensions: () -> Unit,
+    onOpenOverlays: () -> Unit,
     onOpenReaderMode: () -> Unit,
     onOpenToc: () -> Unit,
     onOpenFindInPage: () -> Unit,
@@ -447,6 +449,7 @@ fun BrowserMenuSheet(
                 MenuGridTile(Icons.Default.Person, "Profiles", onOpenProfiles, "menu_profiles")
                 MenuGridTile(Icons.Default.Palette, "Themes", onOpenThemeStudio, "menu_themes")
                 MenuGridTile(Icons.Default.WebAsset, "Web Apps", onOpenWebApps, "menu_webapps")
+                MenuGridTile(Icons.Default.Apps, "30 Overlays", onOpenOverlays, "menu_overlays")
                 MenuGridTile(
                     Icons.Default.Extension,
                     if (activeAddonsCount > 0) "Add-ons ($activeAddonsCount)" else "Add-ons",

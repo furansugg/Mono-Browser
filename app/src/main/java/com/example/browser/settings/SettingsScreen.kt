@@ -95,6 +95,7 @@ fun SettingsScreen(
     onSetAddressBarPos: (AddressBarPosition) -> Unit,
     onSetTabLayoutMode: (TabLayoutMode) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
+    onSetAutoHideToolbars: (Boolean) -> Unit,
     onSetShowRecentlyVisited: (Boolean) -> Unit,
     onSetHomepageBgStyle: (HomepageBgStyle) -> Unit,
     onSetToolbarOrder: (List<ToolbarActionItem>) -> Unit,
@@ -231,6 +232,12 @@ fun SettingsScreen(
                         options = listOf("Solid", "Matte Grid", "Gradient"),
                         selectedIndex = quickBgOptions.indexOf(prefs.homepageBgStyle).coerceAtLeast(0),
                         onSelect = { onSetHomepageBgStyle(quickBgOptions[it]) },
+                    )
+                    SettingsSwitchRow(
+                        title = "Auto-Hide Bars on Scroll",
+                        subtitle = "Hide top and bottom bars while scrolling down webpages",
+                        checked = prefs.autoHideToolbars,
+                        onCheckedChange = onSetAutoHideToolbars,
                     )
                     SettingsSwitchRow(
                         title = "Compact Browsing Mode",
@@ -457,7 +464,7 @@ fun SettingsScreen(
                                 modifier = Modifier.size(36.dp),
                             )
                             Column {
-                                Text("Mono Browser · v1.1.0", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Text("Mono Browser · v1.2", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                                 Text("Browse without the clutter.", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                             }
                         }

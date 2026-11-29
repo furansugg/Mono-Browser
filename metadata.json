@@ -1,6 +1,6 @@
 {
   "name": "Mono Browser",
-  "description": "Mono Browser 1.11 — Lightweight, minimalist, privacy-focused Android browser with multi-profile isolation, built-in ad & tracker blocking, web app installer, page translator, theme studio, workspaces, and download manager.",
+  "description": "Mono Browser 1.2 — Lightweight, minimalist, privacy-focused Android browser with slim auto-hiding chrome, 30 offline browser overlays, multi-profile isolation, built-in ad & tracker blocking, web app installer, page translator, and theme studio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

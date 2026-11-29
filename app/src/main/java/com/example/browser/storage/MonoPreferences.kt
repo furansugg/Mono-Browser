@@ -96,6 +96,7 @@ enum class ToolbarActionItem(val id: String, val label: String) {
     HOME("home", "Home"),
     BACK("back", "Back"),
     FORWARD("forward", "Forward"),
+    OVERLAYS("overlays", "Overlays"),
     NEW_TAB("new_tab", "New Tab"),
     TABS("tabs", "Tabs"),
     MENU("menu", "Menu"),
@@ -112,6 +113,7 @@ data class BrowserPreferencesState(
     val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.HORIZONTAL_STRIP,
     val compactModeEnabled: Boolean = false,
+    val autoHideToolbars: Boolean = true,
     val showRecentlyVisitedOnHome: Boolean = true,
     val homepageBgStyle: HomepageBgStyle = HomepageBgStyle.MATTE_GRID,
     val bgImagePath: String? = null,
@@ -244,6 +246,7 @@ class MonoPreferences(private val context: Context) {
             addressBarPosition = prefs.getStr(pid, "address_bar_position")?.let { runCatching { AddressBarPosition.valueOf(it) }.getOrNull() } ?: AddressBarPosition.TOP,
             tabLayoutMode = prefs.getStr(pid, "tab_layout_mode")?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.HORIZONTAL_STRIP,
             compactModeEnabled = prefs.getBool(pid, "compact_mode") ?: false,
+            autoHideToolbars = prefs.getBool(pid, "auto_hide_toolbars") ?: true,
             showRecentlyVisitedOnHome = prefs.getBool(pid, "show_recently_visited") ?: true,
             homepageBgStyle = prefs.getStr(pid, "homepage_bg_style")?.let { runCatching { HomepageBgStyle.valueOf(it) }.getOrNull() } ?: HomepageBgStyle.MATTE_GRID,
             bgImagePath = prefs.getStr(pid, "bg_image_path")?.takeIf { it.isNotBlank() },
@@ -325,6 +328,7 @@ class MonoPreferences(private val context: Context) {
     suspend fun setAddressBarPosition(pos: AddressBarPosition) = updateActive { pid, p -> p[pStr(pid, "address_bar_position")] = pos.name }
     suspend fun setTabLayoutMode(mode: TabLayoutMode) = updateActive { pid, p -> p[pStr(pid, "tab_layout_mode")] = mode.name }
     suspend fun setCompactMode(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "compact_mode")] = enabled }
+    suspend fun setAutoHideToolbars(enabled: Boolean) = updateActive { pid, p -> p[pBool(pid, "auto_hide_toolbars")] = enabled }
     suspend fun setShowRecentlyVisited(show: Boolean) = updateActive { pid, p -> p[pBool(pid, "show_recently_visited")] = show }
     suspend fun setHomepageBgStyle(style: HomepageBgStyle) = updateActive { pid, p -> p[pStr(pid, "homepage_bg_style")] = style.name }
     suspend fun setBgImagePath(path: String?) = updateActive { pid, p ->

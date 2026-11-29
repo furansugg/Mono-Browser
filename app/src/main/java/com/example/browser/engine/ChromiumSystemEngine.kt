@@ -67,6 +67,7 @@ class ChromiumWebViewPool(
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>?, Array<String>) -> Unit,
     private val onOpenInNewTab: (url: String, isPrivate: Boolean) -> Unit,
     private val onPageFinishedForTranslate: (tabId: String, url: String) -> Unit = { _, _ -> },
+    private val onScrollDirectionChanged: (tabId: String, hideChrome: Boolean) -> Unit = { _, _ -> },
 ) {
     private val sessions = ConcurrentHashMap<String, ChromiumWebViewSession>()
     private val siteJsCache = ConcurrentHashMap<String, Boolean>()
@@ -135,6 +136,7 @@ class ChromiumWebViewPool(
                 onFileChooserRequested = onFileChooserRequested,
                 onOpenInNewTab = { url -> onOpenInNewTab(url, isPrivate) },
                 onPageFinishedForTranslate = { url -> onPageFinishedForTranslate(tabId, url) },
+                onScrollDirectionChanged = { hide -> onScrollDirectionChanged(tabId, hide) },
             )
         }
     }
@@ -206,6 +208,7 @@ class ChromiumWebViewSession(
     private val onFileChooserRequested: (ValueCallback<Array<Uri>>?, Array<String>) -> Unit,
     private val onOpenInNewTab: (url: String) -> Unit,
     private val onPageFinishedForTranslate: (url: String) -> Unit,
+    private val onScrollDirectionChanged: (Boolean) -> Unit,
 ) : EngineSession {
 
     val webView: WebView = WebView(context)
@@ -247,6 +250,18 @@ class ChromiumWebViewSession(
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(0xFF101010.toInt())
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (scrollY <= 16) {
+                    onScrollDirectionChanged(false)
+                } else {
+                    val delta = scrollY - oldScrollY
+                    if (delta > 18 && scrollY > 72) {
+                        onScrollDirectionChanged(true)
+                    } else if (delta < -14) {
+                        onScrollDirectionChanged(false)
+                    }
+                }
+            }
 
             settings.apply {
                 javaScriptEnabled = true
@@ -461,6 +476,9 @@ class ChromiumWebViewSession(
                     if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
                         onPageCommitted(safeUrl, title)
                         onPageFinishedForTranslate(safeUrl)
+                    }
+                    if ((view?.scrollY ?: 0) <= 16) {
+                        onScrollDirectionChanged(false)
                     }
                 }
 

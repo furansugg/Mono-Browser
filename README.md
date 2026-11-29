@@ -1,10 +1,10 @@
 <div align="center">
 
-# 📱 Mono Browser 1.11
+# 📱 Mono Browser 1.2
 
 **Browse without the clutter.**
 
-[![Version](https://img.shields.io/badge/Version-1.11-FFFFFF?style=for-the-badge&labelColor=101010)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.2-FFFFFF?style=for-the-badge&labelColor=101010)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B-101010?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![License](https://img.shields.io/badge/License-Apache%202.0-222222?style=for-the-badge)](LICENSE)
 [![Built With](https://img.shields.io/badge/Jetpack%20Compose-Material%203-292929?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
@@ -14,16 +14,16 @@
 
 ---
 
-## 🆕 What's New in Mono Browser 1.11
+## 🆕 What's New in Mono Browser 1.2
 
-- **🐛 Bug Fixes (v1.11)** — Fixed Google Sign-In and third-party OAuth login compatibility (`"This browser or app may not be secure"`), sign-in session cookies, and `window.open` login popup handling.
-
-### Included from Update 1.1:
-
-- **👤 Multiple Browser Profiles** — Create unlimited independent profiles with custom names and avatars or personal photos. Each profile maintains its own isolated search engine, browsing history, bookmarks, cookies & website sessions, tabs, workspaces, site permissions, and theme settings.
-- **📲 Web App Installer** — Pin websites directly to the Android home screen as app-like shortcuts with custom names and saved icons, launch them in a clean standalone window, and rename, re-pin, or remove shortcuts from the Web Apps manager.
-- **🌐 Built-in Page Translator** — Translate entire webpages across 20 languages while preserving the original page layout, switch back and forth between original and translated text in one tap, or enable automatic translation per profile.
-- **🎨 Theme Studio, Custom Themes & Photo Wallpapers** — Choose from 8 built-in Mono themes, design your own theme (custom colors, panel transparency, corner radius, blur intensity, JSON export/import), set personal homepage wallpapers from device photos with live preview, Cover/Contain scaling, X/Y positioning, blur, and dim controls, customize toolbar & icon styles, and switch search engines in one tap directly from the homepage or menu.
+- **🧩 30 Offline Browser Overlays (Zero AI, Pure Tools)** — Summon draggable, minimizable floating tool overlays directly over any webpage across three categories:
+  - **📝 Notes & Reading (1–10):** Quick Sticky Note, Highlights Panel, Bookmark Floater, Link Bin, Page Outline, Font Resizer, Dark Mode Toggle, Reading Ruler, Word Counter, Pin Snippet.
+  - **⏱️ Time & Focus (11–20):** Pomodoro Timer (25m/5m), Stopwatch, Countdown, Time Tracker, Date & Day Calendar, Session Counter, Distraction Reminder, Tab Counter, Quick Alarm, Progress Tracker.
+  - **🛠️ Quick Utilities (21–30):** Floating Calculator, Unit Converter (Length, Weight, Temp, Currency), Color Picker, QR Generator, Clipboard Pad, Scroll To Top/Bottom, Page Zoom Slider, Clear Cache Button, External Link Warning, Custom Keyboard Shortcuts.
+- **📐 Maximized Browsing Space & Slim Chrome** — Consolidated the top header and permanent URL/Privacy Shield bar into one compact 40dp top tab bar; tap the active tab anytime to expand full URL editing and Privacy Shield details.
+- **🫥 Auto-Hide Bars on Scroll** — Smoothly hides top and bottom bars while scrolling down pages and brings them back on scroll up or via a compact floating restore pill (toggleable in Appearance Settings).
+- **🧹 Zero Duplicate Tab Controls** — Removed redundant New Tab and Tabs buttons from the bottom toolbar when the top tab strip or tablet navigation rail is shown.
+- **Included from v1.11 & v1.1:** Fixed Google/OAuth Sign-In compatibility (`"This browser or app may not be secure"`), Multiple Browser Profiles, Web App Installer, Built-in 20-Language Page Translator, and Theme Studio & Personal Image Wallpapers.
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
@@ -115,6 +115,12 @@ All 20 modules are optional, local-only, and scoped with explicit permission tag
 | Floating Scroll-to-Top Pill | Outbound Link Indicator |
 | Strict Mixed-Content Blocker | High-Legibility Spacing |
 
+### 🧩 30 Offline Browser Overlays *(New in 1.2)*
+Summon floating, draggable overlays over any page via the bottom toolbar, menu, or `>overlays` (`>notes`, `>pomodoro`, `>calc`, `>color`):
+- **📝 Notes & Reading (1–10):** Quick Sticky Note, Highlights Panel, Bookmark Floater, Link Bin, Page Outline, Font Resizer, Dark Mode Toggle, Reading Ruler, Word Counter, Pin Snippet.
+- **⏱️ Time & Focus (11–20):** Pomodoro Timer (25m/5m), Stopwatch, Countdown, Time Tracker, Date & Day, Session Counter, Distraction Reminder, Tab Counter, Quick Alarm, Progress Tracker.
+- **🛠️ Quick Utilities (21–30):** Floating Calculator, Unit Converter, Color Picker, QR Generator, Clipboard Pad, Scroll To Top/Bottom, Page Zoom Slider, Clear Cache Button, External Link Warning, Custom Shortcuts.
+
 ### 📄 Reading, Offline & Utilities
 - **Reader Mode** with adjustable font size (`14sp`–`28sp`) and Obsidian, Dark, Light, and Sepia reading themes.
 - **Offline Page Archiving (`.mhtml`)** & **Resumable Download Manager** with Pause, Resume, Cancel, Open, Share, and `MediaStore` export.
@@ -125,9 +131,9 @@ All 20 modules are optional, local-only, and scoped with explicit permission tag
 
 ## 📥 Quick Download & Installation
 
-### 1. Download Mono Browser 1.11 APK
+### 1. Download Mono Browser 1.2 APK
 1. Open the **[Releases](../../releases/latest)** page on this GitHub repository.
-2. Under **Assets**, tap the latest APK file (`MonoBrowser-v1.11.apk`) to download it to your Android device.
+2. Under **Assets**, tap the latest APK file (`MonoBrowser-v1.2.apk`) to download it to your Android device.
 
 ### 2. Enable "Install Unknown Apps" on Android
 Because Mono Browser is distributed directly as an open-source APK outside Google Play:
@@ -144,7 +150,7 @@ Because Mono Browser is distributed directly as an open-source APK outside Googl
 
 | Component | Details |
 | :--- | :--- |
-| **Current Version** | **Mono Browser 1.11** (`versionCode 3`, `versionName "1.11"`) |
+| **Current Version** | **Mono Browser 1.2** (`versionCode 4`, `versionName "1.2"`) |
 | **Minimum Android** | Android 7.0 Nougat (API 24) |
 | **Target / Compile SDK** | Android 16 (API 36) |
 | **Language** | Kotlin |

@@ -47,6 +47,13 @@ import com.example.browser.tabs.ClosedTabRecord
 import com.example.browser.tabs.DefaultWorkspaces
 import com.example.browser.translate.PageTranslator
 import com.example.browser.translate.TranslateLanguage
+import com.example.browser.overlays.OverlayHostCallbacks
+import com.example.browser.overlays.OverlayJsBridge
+import com.example.browser.overlays.OverlayRuntimeState
+import com.example.browser.overlays.OverlayStore
+import com.example.browser.overlays.OverlayToolId
+import com.example.browser.overlays.PageLinkCandidate
+import com.example.browser.overlays.ShortcutActionType
 import com.example.browser.webapps.WebAppInstaller
 import com.example.ui.theme.BuiltInMonoThemes
 import com.example.ui.theme.ButtonShapeStyle
@@ -55,6 +62,7 @@ import com.example.ui.theme.MonoThemeDefinition
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ToolbarAppearance
 import com.example.ui.theme.UiSpacingDensity
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -181,6 +189,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isUpdatingFilters = MutableStateFlow(false)
     val isUpdatingFilters: StateFlow<Boolean> = _isUpdatingFilters.asStateFlow()
+
+    val overlayStore = OverlayStore(application, viewModelScope) { msg -> showToast(msg) }
+    val overlayState: StateFlow<OverlayRuntimeState> = overlayStore.state
+
+    private val _chromeHidden = MutableStateFlow(false)
+    val chromeHidden: StateFlow<Boolean> = _chromeHidden.asStateFlow()
+
+    private val _addressBarExpanded = MutableStateFlow(false)
+    val addressBarExpanded: StateFlow<Boolean> = _addressBarExpanded.asStateFlow()
+
+    private val _overlayTocHeadings = MutableStateFlow<List<TocHeading>>(emptyList())
+    val overlayTocHeadings: StateFlow<List<TocHeading>> = _overlayTocHeadings.asStateFlow()
+
+    private val _overlayPageLinks = MutableStateFlow<List<PageLinkCandidate>>(emptyList())
+    val overlayPageLinks: StateFlow<List<PageLinkCandidate>> = _overlayPageLinks.asStateFlow()
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private val _pendingFilePickerMimeTypes = MutableStateFlow<Array<String>?>(null)
@@ -314,6 +337,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         },
         onPageCommitted = { tabId, url, title, isPrivate ->
+            viewModelScope.launch(Dispatchers.Main) {
+                overlayStore.recordPageVisited()
+                if (tabId == activeTab.value?.id) {
+                    overlayStore.setActiveTrackedHost(BrowserUrlUtils.extractHost(url))
+                }
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 val tab = _tabs.value.firstOrNull { it.id == tabId }
                 if (tab != null && !isPrivate) {
@@ -357,6 +386,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         onPageFinishedForTranslate = { tabId, url ->
             maybeAutoTranslateTab(tabId, url)
+            reapplyOverlaysToPage(tabId, url)
+        },
+        onScrollDirectionChanged = { tabId, hideChrome ->
+            if (tabId == activeTab.value?.id && _prefs.value.autoHideToolbars && !_addressBarExpanded.value && !_findBarVisible.value && !_splitScreenEnabled.value) {
+                _chromeHidden.value = hideChrome
+            }
         },
     )
 
@@ -378,6 +413,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             thirdPartyCookiesMap = list.associate { it.host to it.thirdPartyCookiesAllowed },
                         )
                     }
+            }
+            launch {
+                activeTab.collect { tab ->
+                    overlayStore.setActiveTrackedHost(BrowserUrlUtils.extractHost(tab?.url.orEmpty()))
+                    if (tab == null || tab.isHomepage) {
+                        _chromeHidden.value = false
+                    }
+                }
             }
 
             adBlockEngine.initialize()
@@ -979,6 +1022,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             cmd == "qr" -> openQrCodeForActiveTab()
             cmd == "save" || cmd == "offline" -> saveActivePageOffline()
             cmd == "toc" -> openTableOfContents()
+            cmd == "overlays" || cmd == "tools" -> overlayStore.openHub()
+            cmd == "notes" -> overlayStore.summonOverlay(OverlayToolId.STICKY_NOTE)
+            cmd == "pomodoro" -> overlayStore.summonOverlay(OverlayToolId.POMODORO_TIMER)
+            cmd == "calc" || cmd == "calculator" -> overlayStore.summonOverlay(OverlayToolId.FLOATING_CALCULATOR)
+            cmd == "color" -> overlayStore.summonOverlay(OverlayToolId.COLOR_PICKER)
             cmd.startsWith("workspace ") -> {
                 val targetName = cmd.removePrefix("workspace ").trim()
                 val ws = workspaces.value.firstOrNull { it.name.equals(targetName, true) || it.id.equals(targetName, true) }
@@ -1013,6 +1061,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 } else it
             }
         }
+        _chromeHidden.value = false
+        _addressBarExpanded.value = false
         _destination.value = BrowserDestination.Browser
         val session = webViewPool.getOrCreateSession(tab.id, tab.profileId, tab.isPrivate, tab.desktopMode)
         session.loadUrl(normalized)
@@ -1044,6 +1094,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         _findBarVisible.value = false
+        _chromeHidden.value = false
+        _addressBarExpanded.value = false
         _destination.value = BrowserDestination.Browser
         persistTabIfNormal(tab.id)
     }
@@ -1126,12 +1178,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             sortOrder = _tabs.value.size,
         )
         _tabs.update { it + tab }
+        overlayStore.recordTabOpened()
         if (switchTo) {
             if (_splitScreenEnabled.value && _activePaneIndex.value == 1) {
                 _secondaryTabId.value = tab.id
             } else {
                 _activeTabId.value = tab.id
             }
+            _chromeHidden.value = false
+            _addressBarExpanded.value = false
             _destination.value = BrowserDestination.Browser
         }
         if (resolvedUrl.isNotBlank()) {
@@ -1158,6 +1213,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _activeTabId.value = tabId
         }
         _findBarVisible.value = false
+        _chromeHidden.value = false
+        _addressBarExpanded.value = false
         _destination.value = BrowserDestination.Browser
         persistTabIfNormal(tabId)
     }
@@ -1628,6 +1685,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 OmniboxSuggestion("Toggle Desktop Site", ">desktop", false, "desktop"),
                 OmniboxSuggestion("Burn Session (Wipe Everything)", ">burn", false, "burn"),
                 OmniboxSuggestion("Open Plugins & Extensions (20)", ">plugins", false, "plugins"),
+                OmniboxSuggestion("Open 30 Browser Overlays", ">overlays", false, "overlays"),
+                OmniboxSuggestion("Quick Sticky Note Overlay", ">notes", false, "notes"),
+                OmniboxSuggestion("Pomodoro Timer Overlay", ">pomodoro", false, "pomodoro"),
+                OmniboxSuggestion("Floating Calculator Overlay", ">calc", false, "calc"),
+                OmniboxSuggestion("Color Picker Overlay", ">color", false, "color"),
                 OmniboxSuggestion("Generate Offline QR Code", ">qr", false, "qr"),
                 OmniboxSuggestion("Save Page Offline (MHTML)", ">save", false, "save"),
                 OmniboxSuggestion("Extract Table of Contents", ">toc", false, "toc"),
@@ -1699,6 +1761,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openFindInPage() {
         val tab = activeTab.value ?: return
         if (tab.isHomepage) return
+        _chromeHidden.value = false
         _findBarVisible.value = true
     }
 
@@ -1841,6 +1904,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSiteShieldOpen(open: Boolean) { _siteShieldOpen.value = open }
     fun setMenuSheetOpen(open: Boolean) { _menuSheetOpen.value = open }
+    fun setChromeHidden(hidden: Boolean) { _chromeHidden.value = hidden }
+    fun setAddressBarExpanded(expanded: Boolean) {
+        _addressBarExpanded.value = expanded
+        if (expanded) _chromeHidden.value = false
+    }
     fun showToast(msg: String) { _toastMessage.value = msg }
     fun consumeToast() { _toastMessage.value = null }
 
@@ -1848,6 +1916,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setAddressBarPosition(pos: AddressBarPosition) = viewModelScope.launch { prefsStore.setAddressBarPosition(pos) }
     fun setTabLayoutMode(mode: TabLayoutMode) = viewModelScope.launch { prefsStore.setTabLayoutMode(mode) }
     fun setCompactMode(enabled: Boolean) = viewModelScope.launch { prefsStore.setCompactMode(enabled) }
+    fun setAutoHideToolbars(enabled: Boolean) = viewModelScope.launch {
+        prefsStore.setAutoHideToolbars(enabled)
+        if (!enabled) _chromeHidden.value = false
+    }
     fun setShowRecentlyVisited(show: Boolean) = viewModelScope.launch { prefsStore.setShowRecentlyVisited(show) }
     fun setHomepageBgStyle(style: HomepageBgStyle) = viewModelScope.launch { prefsStore.setHomepageBgStyle(style) }
     fun setSearchEngine(id: String) = viewModelScope.launch { prefsStore.setSearchEngine(id) }
@@ -1869,6 +1941,227 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setReaderFontSize(sizeSp: Int) = viewModelScope.launch { prefsStore.setReaderFontSize(sizeSp) }
     fun setReaderTheme(theme: ReaderThemeMode) = viewModelScope.launch { prefsStore.setReaderTheme(theme) }
     fun setToolbarOrder(order: List<ToolbarActionItem>) = viewModelScope.launch { prefsStore.setToolbarOrder(order) }
+
+    // --- 30 Browser Overlays Helpers & Host Callbacks ---
+
+    fun summonOverlay(tool: OverlayToolId) {
+        overlayStore.summonOverlay(tool)
+        val tab = activeTab.value
+        if (tab != null && !tab.isHomepage) {
+            when (tool) {
+                OverlayToolId.PAGE_OUTLINE -> overlayCallbacks.onRefreshPageOutline()
+                OverlayToolId.WORD_COUNTER -> overlayCallbacks.onRefreshWordCount()
+                OverlayToolId.LINK_BIN -> overlayCallbacks.onScanPageLinks()
+                OverlayToolId.COLOR_PICKER -> overlayCallbacks.onPollColorPicker()
+                else -> Unit
+            }
+        }
+    }
+
+    private fun runJsOnActiveTab(script: String, onResult: (String?) -> Unit = {}) {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        webViewPool.getSession(tab.id)?.runJavaScript(script, onResult)
+    }
+
+    private fun reapplyOverlaysToPage(tabId: String, url: String) {
+        val session = webViewPool.getSession(tabId) ?: return
+        val st = overlayState.value
+        if (st.fontScalePercent != 100) {
+            session.runJavaScript(OverlayJsBridge.buildFontResizeScript(st.fontScalePercent)) {}
+        }
+        if (st.pageZoomPercent != 100) {
+            session.runJavaScript(OverlayJsBridge.buildPageZoomScript(st.pageZoomPercent)) {}
+        }
+        if (st.pageDarkActive) {
+            session.runJavaScript(OverlayJsBridge.buildPageDarkToggleScript(true)) {}
+        }
+        if (st.readingRulerActive) {
+            session.runJavaScript(
+                OverlayJsBridge.buildReadingRulerScript(true, st.readingRulerTopPercent, st.readingRulerHeightPx)
+            ) {}
+        }
+        if (st.externalLinkWarningActive) {
+            session.runJavaScript(OverlayJsBridge.buildExternalLinkWarningScript(true)) {}
+        }
+        val pageHighlights = st.highlights.filter { it.urlKey == url }.map { it.text }
+        if (pageHighlights.isNotEmpty()) {
+            session.runJavaScript(OverlayJsBridge.buildApplyHighlightsScript(pageHighlights)) {}
+        }
+    }
+
+    private fun decodeJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("")
+    }
+
+    fun copyTextToClipboard(text: String, toastLabel: String = "Copied to clipboard") {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Mono", text))
+        showToast(toastLabel)
+    }
+
+    val overlayCallbacks: OverlayHostCallbacks by lazy {
+        OverlayHostCallbacks(
+            onHighlightPageSelection = {
+                val url = activeTab.value?.url.orEmpty()
+                if (url.isBlank()) {
+                    showToast("Open a webpage to highlight text")
+                } else {
+                    runJsOnActiveTab(OverlayJsBridge.SCRIPT_GET_SELECTION_ONLY) { raw ->
+                        val selected = decodeJsString(raw).trim()
+                        if (selected.length < 2) {
+                            showToast("Select text on the page first")
+                        } else {
+                            overlayStore.addHighlight(url, selected)
+                            val pageTexts = overlayState.value.highlights.filter { it.urlKey == url }.map { it.text }
+                            runJsOnActiveTab(OverlayJsBridge.buildApplyHighlightsScript(pageTexts))
+                            showToast("Highlighted on page")
+                        }
+                    }
+                }
+            },
+            onAddAndPaintHighlight = { urlKey, text ->
+                overlayStore.addHighlight(urlKey, text)
+                val pageTexts = overlayState.value.highlights.filter { it.urlKey == urlKey }.map { it.text }
+                runJsOnActiveTab(OverlayJsBridge.buildApplyHighlightsScript(pageTexts))
+            },
+            onDeleteAndRepaintHighlight = { id, urlKey ->
+                overlayStore.deleteHighlight(id)
+                val pageTexts = overlayState.value.highlights.filter { it.urlKey == urlKey }.map { it.text }
+                runJsOnActiveTab(OverlayJsBridge.buildApplyHighlightsScript(pageTexts))
+            },
+            onScrollToHighlight = { text ->
+                runJsOnActiveTab(OverlayJsBridge.buildScrollToHighlightScript(text))
+            },
+            onToggleBookmark = { toggleBookmarkForActiveTab() },
+            onOpenBookmarksPage = {
+                overlayStore.closeActiveOverlay()
+                navigateTo(BrowserDestination.Bookmarks)
+            },
+            onScanPageLinks = {
+                val tab = activeTab.value
+                if (tab == null || tab.isHomepage) {
+                    _overlayPageLinks.value = emptyList()
+                } else {
+                    runJsOnActiveTab(OverlayJsBridge.SCRIPT_EXTRACT_PAGE_LINKS) { raw ->
+                        _overlayPageLinks.value = OverlayJsBridge.parseExtractedLinks(raw)
+                    }
+                }
+            },
+            onOpenUrlInNewTab = { url ->
+                createNewTab(initialUrl = url, isPrivate = activeTab.value?.isPrivate ?: false, switchTo = true)
+            },
+            onRefreshPageOutline = {
+                val tab = activeTab.value
+                if (tab == null || tab.isHomepage) {
+                    _overlayTocHeadings.value = emptyList()
+                } else {
+                    webViewPool.getSession(tab.id)?.extractTableOfContents { list ->
+                        _overlayTocHeadings.value = list
+                    }
+                }
+            },
+            onJumpToOutlineHeading = { index ->
+                activeTab.value?.let { webViewPool.getSession(it.id)?.scrollToTocIndex(index) }
+            },
+            onSetFontScalePercent = { pct ->
+                overlayStore.setFontScalePercent(pct)
+                runJsOnActiveTab(OverlayJsBridge.buildFontResizeScript(pct))
+            },
+            onTogglePageDark = { enabled ->
+                overlayStore.setPageDarkActive(enabled)
+                runJsOnActiveTab(OverlayJsBridge.buildPageDarkToggleScript(enabled))
+            },
+            onUpdateReadingRuler = { active, topPct, heightPx ->
+                overlayStore.setReadingRuler(active, topPct, heightPx)
+                runJsOnActiveTab(OverlayJsBridge.buildReadingRulerScript(active, topPct, heightPx))
+            },
+            onRefreshWordCount = {
+                runJsOnActiveTab(OverlayJsBridge.SCRIPT_WORD_COUNT) { raw ->
+                    overlayStore.setWordCount(OverlayJsBridge.parseWordCount(raw))
+                }
+            },
+            onPinPageSelectionOrSummary = { title, url ->
+                runJsOnActiveTab(OverlayJsBridge.SCRIPT_GET_SELECTION_OR_SUMMARY) { raw ->
+                    val text = decodeJsString(raw).trim()
+                    if (text.isNotBlank()) {
+                        overlayStore.addPinnedSnippet(title, url, text)
+                        showToast("Snippet pinned")
+                    } else {
+                        showToast("No page text found to pin")
+                    }
+                }
+            },
+            onCreateNewTab = { createNewTab() },
+            onOpenTabOverview = {
+                overlayStore.closeActiveOverlay()
+                navigateTo(BrowserDestination.TabOverview)
+            },
+            onCopyText = { text -> copyTextToClipboard(text) },
+            onPasteFromSystemClipboard = {
+                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()?.trim()
+                if (!clip.isNullOrBlank()) {
+                    overlayStore.addClipboardItem(clip)
+                    showToast("Added from clipboard")
+                } else {
+                    showToast("System clipboard is empty")
+                }
+            },
+            onToggleColorPickerArmed = { armed ->
+                overlayStore.setColorPickerArmed(armed)
+                runJsOnActiveTab(OverlayJsBridge.buildArmColorPickerScript(armed))
+            },
+            onPollColorPicker = {
+                runJsOnActiveTab(OverlayJsBridge.SCRIPT_POLL_PICKED_COLOR_AND_PALETTE) { raw ->
+                    val (picked, pal) = OverlayJsBridge.parseColorPollResult(raw)
+                    overlayStore.updateColorResults(picked, pal)
+                }
+            },
+            onScrollPage = { dir ->
+                runJsOnActiveTab(OverlayJsBridge.buildScrollScript(dir))
+            },
+            onSetPageZoomPercent = { pct ->
+                overlayStore.setPageZoomPercent(pct)
+                runJsOnActiveTab(OverlayJsBridge.buildPageZoomScript(pct))
+            },
+            onClearCacheAndReload = {
+                val pid = _prefs.value.activeProfileId
+                webViewPool.clearAllBrowsingData(profileId = pid, clearCookies = false, clearCache = true)
+                activeTab.value?.let { if (!it.isHomepage) webViewPool.getSession(it.id)?.reload() }
+                showToast("Cache cleared & page reloaded")
+            },
+            onToggleExternalLinkWarning = { enabled ->
+                overlayStore.setExternalLinkWarning(enabled)
+                runJsOnActiveTab(OverlayJsBridge.buildExternalLinkWarningScript(enabled))
+            },
+            onExecuteShortcutAction = { action ->
+                when (action) {
+                    ShortcutActionType.NEW_TAB -> createNewTab()
+                    ShortcutActionType.RELOAD -> reloadOrStop()
+                    ShortcutActionType.GO_BACK -> goBack()
+                    ShortcutActionType.SCROLL_TOP -> runJsOnActiveTab(OverlayJsBridge.buildScrollScript("top"))
+                    ShortcutActionType.SCROLL_BOTTOM -> runJsOnActiveTab(OverlayJsBridge.buildScrollScript("bottom"))
+                    ShortcutActionType.TOGGLE_PAGE_DARK -> {
+                        val next = !overlayState.value.pageDarkActive
+                        overlayStore.setPageDarkActive(next)
+                        runJsOnActiveTab(OverlayJsBridge.buildPageDarkToggleScript(next))
+                    }
+                    ShortcutActionType.OPEN_READER -> {
+                        overlayStore.closeActiveOverlay()
+                        openReaderMode()
+                    }
+                    ShortcutActionType.CLEAR_CACHE -> {
+                        val pid = _prefs.value.activeProfileId
+                        webViewPool.clearAllBrowsingData(profileId = pid, clearCookies = false, clearCache = true)
+                        activeTab.value?.let { if (!it.isHomepage) webViewPool.getSession(it.id)?.reload() }
+                        showToast("Clean reload completed")
+                    }
+                }
+            },
+        )
+    }
 
     fun togglePlugin(id: String, enabled: Boolean) {
         viewModelScope.launch {

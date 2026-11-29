@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
@@ -90,6 +91,285 @@ import com.example.browser.tabs.BrowserTab
 import com.example.browser.ui.OmniboxSuggestion
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MonoTheme
+import com.example.ui.theme.ToolbarAppearance
+
+/**
+ * Unified ultra-slim top bar (~40dp): displays tabs or active site pill without wasting space
+ * on permanent URL + Shield bloat. Tapping the active tab/site pill expands [MonoAddressBar]
+ * containing the full URL editor, Shield counter/sheet trigger, and page actions.
+ */
+@Composable
+fun MonoCompactTopTabBar(
+    tabs: List<BrowserTab>,
+    activeTab: BrowserTab?,
+    activeTabId: String?,
+    showHorizontalTabs: Boolean,
+    addressBarExpanded: Boolean,
+    showPerfHud: Boolean,
+    blockedCountOnTab: Long,
+    onSelectTab: (String) -> Unit,
+    onToggleAddressBar: () -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    onSwipeTab: (Int) -> Unit,
+    onOpenVerticalTabs: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MonoTheme.palette
+    val uiConfig = MonoTheme.uiConfig
+    val barBg = when (uiConfig.toolbarAppearance) {
+        ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.85f)
+        ToolbarAppearance.FLOATING_PILL -> palette.bgPrimary
+        ToolbarAppearance.SOLID -> palette.bgSecondary
+    }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(barBg)
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                    onDragEnd = {
+                        if (dragAccum > 100f) onSwipeTab(-1)
+                        else if (dragAccum < -100f) onSwipeTab(1)
+                        dragAccum = 0f
+                    },
+                )
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (onOpenVerticalTabs != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenVerticalTabs)
+                        .testTag("vertical_tabs_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Open vertical tabs drawer",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (showHorizontalTabs) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        val isActive = tab.id == activeTabId
+                        val label = when {
+                            tab.isHomepage -> if (tab.isPrivate) "Private" else "Mono Home"
+                            tab.title.isNotBlank() && tab.title != tab.url -> tab.title
+                            else -> BrowserUrlUtils.formatDisplayUrl(tab.url).ifBlank { "Tab" }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .widthIn(min = 96.dp, max = 186.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isActive) palette.bgElevated else palette.bgCard)
+                                .border(
+                                    width = if (isActive) 1.2.dp else 0.8.dp,
+                                    color = if (isActive && addressBarExpanded) {
+                                        palette.accent
+                                    } else if (isActive) {
+                                        palette.accent.copy(alpha = 0.55f)
+                                    } else {
+                                        palette.border
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                )
+                                .clickable {
+                                    if (isActive) onToggleAddressBar() else onSelectTab(tab.id)
+                                }
+                                .padding(horizontal = 8.dp)
+                                .testTag(if (isActive) "active_tab_pill" else "tab_pill_${tab.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            when {
+                                tab.isPrivate -> Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Private tab",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                tab.isPinned -> Icon(
+                                    imageVector = Icons.Default.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                tab.favicon != null -> Image(
+                                    bitmap = tab.favicon.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clip(CircleShape),
+                                )
+                                isActive && !tab.isHomepage -> Icon(
+                                    imageVector = if (tab.isSecureHttps) Icons.Default.Lock else Icons.Outlined.LockOpen,
+                                    contentDescription = null,
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                color = if (isActive) palette.textPrimary else palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+
+                            if (isActive) {
+                                Icon(
+                                    imageVector = if (addressBarExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.Search,
+                                    contentDescription = "Toggle URL and Shield",
+                                    tint = if (addressBarExpanded) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close ${tab.title}",
+                                tint = palette.textSecondary,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable { onCloseTab(tab.id) },
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                        .clickable(onClick = onNewTab)
+                        .testTag("top_new_tab_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "New Tab",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                // Single compact active site pill when horizontal tabs are off (Drawer / Overview / Wide Rail)
+                val siteLabel = when {
+                    activeTab == null || activeTab.isHomepage -> "Search, URL, or >command"
+                    else -> BrowserUrlUtils.formatDisplayUrl(activeTab.url).ifBlank { activeTab.title }
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (activeTab?.isPrivate == true) palette.privateSurface else palette.bgCard)
+                        .border(
+                            width = if (addressBarExpanded) 1.2.dp else 0.8.dp,
+                            color = if (addressBarExpanded) palette.accent else palette.border,
+                            shape = RoundedCornerShape(9.dp),
+                        )
+                        .clickable(onClick = onToggleAddressBar)
+                        .padding(horizontal = 10.dp)
+                        .testTag("active_tab_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = when {
+                            activeTab?.isPrivate == true -> Icons.Default.VisibilityOff
+                            activeTab != null && !activeTab.isHomepage && activeTab.isSecureHttps -> Icons.Default.Lock
+                            activeTab != null && !activeTab.isHomepage -> Icons.Outlined.LockOpen
+                            else -> Icons.Default.Search
+                        },
+                        contentDescription = null,
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = siteLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                        color = if (activeTab?.isHomepage == true) palette.textSecondary else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (addressBarExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Expand URL and Shield controls",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+
+        if (showPerfHud && activeTab != null && !activeTab.isHomepage && !activeTab.isLoading && activeTab.loadDurationMs > 0L) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.bgPrimary)
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${activeTab.loadDurationMs}ms · ${activeTab.requestCount} req",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                Text(
+                    text = "Blocked: $blockedCountOnTab",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+            }
+        }
+
+        if (activeTab?.isLoading == true) {
+            LinearProgressIndicator(
+                progress = { (activeTab.progress.coerceIn(5, 100)) / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = palette.accent,
+                trackColor = palette.border,
+            )
+        } else {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+        }
+    }
+}
 
 @Composable
 fun MonoAddressBar(
@@ -109,15 +389,16 @@ fun MonoAddressBar(
     onOpenReaderMode: () -> Unit,
     onOpenTranslate: () -> Unit = {},
     onOpenVerticalTabs: (() -> Unit)? = null,
+    onCollapse: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = MonoTheme.palette
     val uiConfig = MonoTheme.uiConfig
     val corner = uiConfig.effectiveCornerDp
     val barBg = when (uiConfig.toolbarAppearance) {
-        com.example.ui.theme.ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.80f)
-        com.example.ui.theme.ToolbarAppearance.FLOATING_PILL -> palette.bgPrimary
-        com.example.ui.theme.ToolbarAppearance.SOLID -> palette.bgSecondary
+        ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.85f)
+        ToolbarAppearance.FLOATING_PILL -> palette.bgPrimary
+        ToolbarAppearance.SOLID -> palette.bgSecondary
     }
     val focusManager = LocalFocusManager.current
     val tabUrl = activeTab?.url.orEmpty()
@@ -148,10 +429,7 @@ fun MonoAddressBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = 10.dp,
-                    vertical = if (compactMode) 4.dp else 8.dp
-                ),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -159,19 +437,19 @@ fun MonoAddressBar(
                 IconButton(
                     onClick = onOpenVerticalTabs,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .testTag("vertical_tabs_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Open vertical tabs drawer",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
-            // Shield status pill
+            // Shield status pill (now inside expandable inspector bar instead of always consuming top bar width)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(corner))
@@ -179,7 +457,7 @@ fun MonoAddressBar(
                     .border(1.dp, palette.border, RoundedCornerShape(corner))
                     .clickable(onClick = onShieldClick)
                     .minimumInteractiveComponentSize()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
                     .testTag("privacy_shield_button"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -188,7 +466,7 @@ fun MonoAddressBar(
                     imageVector = if (adBlockActiveForSite) Icons.Filled.Shield else Icons.Outlined.Shield,
                     contentDescription = "Privacy and Ad Block status",
                     tint = if (adBlockActiveForSite) MonoTheme.iconTint() else palette.textSecondary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 if (blockedCountOnTab > 0) {
                     Text(
@@ -199,18 +477,17 @@ fun MonoAddressBar(
                 }
             }
 
-            // Address / Search Field
-            val fieldCorner = if (uiConfig.toolbarAppearance == com.example.ui.theme.ToolbarAppearance.FLOATING_PILL) 24.dp else corner
+            val fieldCorner = if (uiConfig.toolbarAppearance == ToolbarAppearance.FLOATING_PILL) 22.dp else corner
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(if (compactMode) 40.dp else 44.dp)
+                    .height(38.dp)
                     .clip(RoundedCornerShape(fieldCorner))
                     .background(
                         if (activeTab?.isPrivate == true) palette.privateSurface else palette.bgCard
                     )
                     .border(1.dp, palette.border, RoundedCornerShape(fieldCorner))
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (activeTab?.isPrivate == true) {
@@ -218,7 +495,7 @@ fun MonoAddressBar(
                         imageVector = Icons.Default.VisibilityOff,
                         contentDescription = "Private Tab",
                         tint = palette.textPrimary,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                 } else if (tabUrl.isNotBlank() && !isEditing) {
@@ -234,7 +511,7 @@ fun MonoAddressBar(
                         imageVector = Icons.Default.Search,
                         contentDescription = null,
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                 }
@@ -287,7 +564,7 @@ fun MonoAddressBar(
                     if (displayOrEditText.isEmpty()) {
                         Text(
                             text = if (activeTab?.isPrivate == true) "Search privately or >command" else "Search, URL, or >command",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -301,81 +578,98 @@ fun MonoAddressBar(
                             textValue = ""
                             onQueryChange("")
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Clear address",
                             tint = palette.textSecondary,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
-                } else if (tabUrl.isNotBlank() && !compactMode) {
+                } else if (tabUrl.isNotBlank()) {
                     if (activeTab?.isTranslated == true || activeTab?.isTranslating == true) {
                         IconButton(
                             onClick = onOpenTranslate,
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .testTag("address_translate_indicator"),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Translate,
                                 contentDescription = "Page Translation",
                                 tint = palette.accent,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                     if (activeTab?.articleDetected == true) {
                         IconButton(
                             onClick = onOpenReaderMode,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(30.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MenuBook,
                                 contentDescription = "Article detected — open Reader Mode",
                                 tint = MonoTheme.iconTint(),
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                     IconButton(
                         onClick = onToggleBookmark,
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(30.dp)
                             .testTag("bookmark_toggle_button"),
                     ) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                             contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page",
                             tint = if (isBookmarked) MonoTheme.iconTint() else palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                     IconButton(
                         onClick = onReloadOrStop,
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(30.dp)
                             .testTag("reload_stop_button"),
                     ) {
                         Icon(
                             imageVector = if (activeTab?.isLoading == true) Icons.Default.Close else Icons.Default.Refresh,
                             contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload page",
                             tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
+
+            if (onCollapse != null) {
+                IconButton(
+                    onClick = {
+                        isEditing = false
+                        focusManager.clearFocus()
+                        onCollapse()
+                    },
+                    modifier = Modifier.size(34.dp).testTag("collapse_address_bar_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Hide address bar",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
 
-        // Optional Performance Meter Plugin HUD
         if (showPerfHud && activeTab != null && !activeTab.isHomepage && !activeTab.isLoading && activeTab.loadDurationMs > 0L) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.bgPrimary)
-                    .padding(horizontal = 14.dp, vertical = 3.dp),
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
@@ -391,21 +685,8 @@ fun MonoAddressBar(
             }
         }
 
-        // Loading progress bar
-        if (activeTab?.isLoading == true) {
-            LinearProgressIndicator(
-                progress = { (activeTab.progress.coerceIn(5, 100)) / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = palette.accent,
-                trackColor = palette.border,
-            )
-        } else {
-            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-        }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.border)
 
-        // Local Omnibox & > Command Palette Suggestions
         AnimatedVisibility(visible = isEditing && suggestions.isNotEmpty()) {
             Column(
                 modifier = Modifier
@@ -460,126 +741,53 @@ fun MonoAddressBar(
 }
 
 @Composable
-fun MonoHorizontalTabStrip(
-    tabs: List<BrowserTab>,
-    activeTabId: String?,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onNewTab: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = MonoTheme.palette
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(palette.bgSecondary)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        tabs.forEach { tab ->
-            val isActive = tab.id == activeTabId
-            Row(
-                modifier = Modifier
-                    .widthIn(min = 100.dp, max = 180.dp)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isActive) palette.bgElevated else palette.bgCard)
-                    .border(
-                        width = 1.dp,
-                        color = if (isActive) palette.accent.copy(alpha = 0.45f) else palette.border,
-                        shape = RoundedCornerShape(10.dp),
-                    )
-                    .clickable { onSelectTab(tab.id) }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (tab.isPinned) {
-                    Icon(
-                        imageVector = Icons.Default.PushPin,
-                        contentDescription = "Pinned",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(12.dp),
-                    )
-                } else if (tab.favicon != null) {
-                    Image(
-                        bitmap = tab.favicon.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape),
-                    )
-                }
-                Text(
-                    text = tab.title.ifBlank { "New Tab" },
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                    color = if (isActive) palette.textPrimary else palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Close ${tab.title}",
-                    tint = palette.textSecondary,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clickable { onCloseTab(tab.id) },
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.bgCard)
-                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-                .clickable(onClick = onNewTab),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Default.Add,
-                contentDescription = "New Tab",
-                tint = palette.textPrimary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
 fun MonoBottomToolbar(
     toolbarOrder: List<ToolbarActionItem>,
     canGoBack: Boolean,
     canGoForward: Boolean,
     tabCount: Int,
     compactMode: Boolean,
+    showTabControls: Boolean,
+    overlayActive: Boolean,
     onHome: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onNewTab: () -> Unit,
     onOpenTabs: () -> Unit,
+    onOpenOverlays: () -> Unit,
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = MonoTheme.palette
     val uiConfig = MonoTheme.uiConfig
     val barBg = when (uiConfig.toolbarAppearance) {
-        com.example.ui.theme.ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.80f)
-        com.example.ui.theme.ToolbarAppearance.FLOATING_PILL -> palette.bgCard
-        com.example.ui.theme.ToolbarAppearance.SOLID -> palette.bgSecondary
+        ToolbarAppearance.TRANSLUCENT -> palette.bgSecondary.copy(alpha = 0.85f)
+        ToolbarAppearance.FLOATING_PILL -> palette.bgCard
+        ToolbarAppearance.SOLID -> palette.bgSecondary
     }
-    val itemsToDisplay = if (compactMode) {
-        listOf(ToolbarActionItem.BACK, ToolbarActionItem.TABS, ToolbarActionItem.MENU)
-    } else {
-        toolbarOrder
+    val itemsToDisplay = remember(compactMode, showTabControls, toolbarOrder) {
+        if (compactMode) {
+            listOfNotNull(
+                ToolbarActionItem.BACK,
+                ToolbarActionItem.OVERLAYS,
+                if (showTabControls) ToolbarActionItem.TABS else null,
+                ToolbarActionItem.MENU,
+            )
+        } else {
+            val filtered = toolbarOrder.filter { action ->
+                showTabControls || (action != ToolbarActionItem.NEW_TAB && action != ToolbarActionItem.TABS)
+            }
+            if (ToolbarActionItem.OVERLAYS in filtered) {
+                filtered
+            } else {
+                filtered + ToolbarActionItem.OVERLAYS
+            }
+        }
     }
     var verticalDrag by remember { mutableFloatStateOf(0f) }
 
-    val pillShape = if (uiConfig.toolbarAppearance == com.example.ui.theme.ToolbarAppearance.FLOATING_PILL) {
-        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    val pillShape = if (uiConfig.toolbarAppearance == ToolbarAppearance.FLOATING_PILL) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     } else {
         RoundedCornerShape(0.dp)
     }
@@ -605,7 +813,7 @@ fun MonoBottomToolbar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compactMode) 48.dp else (54f * uiConfig.spacingDensity.scale).dp)
+                    .height(44.dp)
                     .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
@@ -616,7 +824,7 @@ fun MonoBottomToolbar(
                             onClick = onHome,
                             modifier = Modifier.testTag("toolbar_home"),
                         ) {
-                            Icon(Icons.Default.Home, contentDescription = "Home", tint = MonoTheme.iconTint())
+                            Icon(Icons.Default.Home, contentDescription = "Home", tint = MonoTheme.iconTint(), modifier = Modifier.size(20.dp))
                         }
 
                         ToolbarActionItem.BACK -> IconButton(
@@ -628,6 +836,7 @@ fun MonoBottomToolbar(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
                                 tint = if (canGoBack) MonoTheme.iconTint() else palette.textSecondary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
 
@@ -640,6 +849,19 @@ fun MonoBottomToolbar(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = "Forward",
                                 tint = if (canGoForward) MonoTheme.iconTint() else palette.textSecondary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        ToolbarActionItem.OVERLAYS -> IconButton(
+                            onClick = onOpenOverlays,
+                            modifier = Modifier.testTag("toolbar_overlays"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "30 Browser Overlays",
+                                tint = if (overlayActive) palette.accent else MonoTheme.iconTint(),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
 
@@ -647,7 +869,7 @@ fun MonoBottomToolbar(
                             onClick = onNewTab,
                             modifier = Modifier.testTag("toolbar_new_tab"),
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "New Tab", tint = MonoTheme.iconTint())
+                            Icon(Icons.Default.Add, contentDescription = "New Tab", tint = MonoTheme.iconTint(), modifier = Modifier.size(20.dp))
                         }
 
                         ToolbarActionItem.TABS -> IconButton(
@@ -656,8 +878,8 @@ fun MonoBottomToolbar(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
-                                    .border(1.6.dp, MonoTheme.iconTint(), RoundedCornerShape(6.dp)),
+                                    .size(20.dp)
+                                    .border(1.5.dp, MonoTheme.iconTint(), RoundedCornerShape(6.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -675,10 +897,51 @@ fun MonoBottomToolbar(
                             onClick = onOpenMenu,
                             modifier = Modifier.testTag("toolbar_menu"),
                         ) {
-                            Icon(Icons.Default.Menu, contentDescription = "Browser Menu", tint = MonoTheme.iconTint())
+                            Icon(Icons.Default.Menu, contentDescription = "Browser Menu", tint = MonoTheme.iconTint(), modifier = Modifier.size(20.dp))
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun MonoHiddenChromeRestorePill(
+    overlayActive: Boolean,
+    onShowBars: () -> Unit,
+    onOpenOverlays: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MonoTheme.palette
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = palette.bgElevated.copy(alpha = 0.90f),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .border(1.dp, palette.border, RoundedCornerShape(22.dp))
+            .testTag("restore_chrome_pill"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            IconButton(onClick = onShowBars, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Show browser controls",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onOpenOverlays, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Apps,
+                    contentDescription = "Open Overlays",
+                    tint = if (overlayActive) palette.accent else palette.textSecondary,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
     }

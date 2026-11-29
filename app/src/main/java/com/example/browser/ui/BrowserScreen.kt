@@ -2,6 +2,11 @@ package com.example.browser.ui
 
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -65,6 +71,8 @@ import com.example.browser.downloads.DownloadsScreen
 import com.example.browser.engine.BrowserUrlUtils
 import com.example.browser.extensions.PluginsAndExtensionsScreen
 import com.example.browser.home.MonoHomeScreen
+import com.example.browser.overlays.FloatingOverlayLayer
+import com.example.browser.overlays.OverlayHubSheet
 import com.example.browser.profiles.ProfilesScreen
 import com.example.browser.reader.ReaderModeScreen
 import com.example.browser.settings.SettingsScreen
@@ -81,8 +89,9 @@ import com.example.browser.theme.ThemeStudioScreen
 import com.example.browser.translate.TranslateSheet
 import com.example.browser.ui.components.MonoAddressBar
 import com.example.browser.ui.components.MonoBottomToolbar
+import com.example.browser.ui.components.MonoCompactTopTabBar
 import com.example.browser.ui.components.MonoFindInPageBar
-import com.example.browser.ui.components.MonoHorizontalTabStrip
+import com.example.browser.ui.components.MonoHiddenChromeRestorePill
 import com.example.browser.ui.components.MonoVerticalTabRail
 import com.example.browser.webapps.InstallWebAppDialog
 import com.example.browser.webapps.WebAppsScreen
@@ -142,6 +151,11 @@ fun MonoBrowserRoot(
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val isUpdatingFilters by viewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val tabEventsRevision by viewModel.adBlockEngine.tabEventsRevision.collectAsStateWithLifecycle()
+    val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
+    val chromeHidden by viewModel.chromeHidden.collectAsStateWithLifecycle()
+    val addressBarExpanded by viewModel.addressBarExpanded.collectAsStateWithLifecycle()
+    val overlayTocHeadings by viewModel.overlayTocHeadings.collectAsStateWithLifecycle()
+    val overlayPageLinks by viewModel.overlayPageLinks.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
@@ -171,6 +185,7 @@ fun MonoBrowserRoot(
     val currentSiteAdBlockEnabled = currentSitePerm?.adBlockEnabled ?: true
     val currentSiteThirdPartyCookies = currentSitePerm?.thirdPartyCookiesAllowed ?: false
     val isBookmarked = activeTab?.let { t -> bookmarks.any { it.url == t.url && t.url.isNotBlank() } } ?: false
+    val isShortcut = activeTab?.let { t -> shortcuts.any { it.url == t.url && t.url.isNotBlank() } } ?: false
 
     val focusedTabId = activeTab?.id
     val blockedOnTabCount = remember(focusedTabId, tabEventsRevision) {
@@ -223,18 +238,27 @@ fun MonoBrowserRoot(
                 } else {
                     val drawerState = rememberDrawerState(DrawerValue.Closed)
                     val coroutineScope = rememberCoroutineScope()
+                    val effectiveChromeHidden = chromeHidden &&
+                        prefs.autoHideToolbars &&
+                        activeTab?.isHomepage == false &&
+                        !addressBarExpanded &&
+                        !findBarVisible &&
+                        !splitScreenEnabled
 
-                    BackHandler(enabled = activeTab?.isHomepage == false || findBarVisible) {
-                        if (findBarVisible) {
-                            viewModel.closeFindInPage()
-                        } else {
-                            viewModel.goBack()
+                    BackHandler(enabled = activeTab?.isHomepage == false || findBarVisible || addressBarExpanded) {
+                        when {
+                            addressBarExpanded -> viewModel.setAddressBarExpanded(false)
+                            findBarVisible -> viewModel.closeFindInPage()
+                            else -> viewModel.goBack()
                         }
                     }
 
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val isWideScreen = maxWidth >= 700.dp
                         val useDrawer = prefs.tabLayoutMode == TabLayoutMode.VERTICAL_DRAWER && !isWideScreen
+                        val showTopHorizontalTabs = !isWideScreen && prefs.tabLayoutMode == TabLayoutMode.HORIZONTAL_STRIP && !prefs.compactModeEnabled
+                        val showTabControlsInBottom = !isWideScreen && !showTopHorizontalTabs
+                        val showTopBarUnit = prefs.addressBarPosition == AddressBarPosition.TOP || showTopHorizontalTabs
 
                         val browserBody: @Composable () -> Unit = {
                             Row(modifier = Modifier.fillMaxSize()) {
@@ -260,40 +284,58 @@ fun MonoBrowserRoot(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(palette.bgSecondary)
+                                            .background(if (effectiveChromeHidden) palette.bgPrimary else palette.bgSecondary)
                                             .windowInsetsPadding(WindowInsets.statusBars)
                                     )
 
-                                    if (prefs.addressBarPosition == AddressBarPosition.TOP) {
-                                        if (!isWideScreen && prefs.tabLayoutMode == TabLayoutMode.HORIZONTAL_STRIP && !prefs.compactModeEnabled) {
-                                            MonoHorizontalTabStrip(
+                                    AnimatedVisibility(
+                                        visible = !effectiveChromeHidden && showTopBarUnit,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut(),
+                                    ) {
+                                        Column {
+                                            MonoCompactTopTabBar(
                                                 tabs = workspaceTabs,
+                                                activeTab = activeTab,
                                                 activeTabId = activeTabId,
+                                                showHorizontalTabs = showTopHorizontalTabs,
+                                                addressBarExpanded = addressBarExpanded,
+                                                showPerfHud = showPerfHud && !addressBarExpanded,
+                                                blockedCountOnTab = blockedOnTabCount,
                                                 onSelectTab = { viewModel.switchToTab(it) },
+                                                onToggleAddressBar = { viewModel.setAddressBarExpanded(!addressBarExpanded) },
                                                 onCloseTab = { viewModel.closeTab(it) },
                                                 onNewTab = { viewModel.createNewTab() },
+                                                onSwipeTab = { viewModel.switchAdjacentTab(it) },
+                                                onOpenVerticalTabs = if (useDrawer) {
+                                                    { coroutineScope.launch { drawerState.open() } }
+                                                } else null,
                                             )
+
+                                            if (prefs.addressBarPosition == AddressBarPosition.TOP) {
+                                                AnimatedVisibility(visible = addressBarExpanded) {
+                                                    MonoAddressBar(
+                                                        activeTab = activeTab,
+                                                        blockedCountOnTab = blockedOnTabCount,
+                                                        adBlockActiveForSite = currentSiteAdBlockEnabled && prefs.adBlockMasterEnabled,
+                                                        isBookmarked = isBookmarked,
+                                                        compactMode = prefs.compactModeEnabled,
+                                                        showPerfHud = showPerfHud,
+                                                        suggestions = omniboxSuggestions,
+                                                        onQueryChange = { viewModel.updateOmniboxQuery(it) },
+                                                        onSubmitInput = { viewModel.navigateToInput(it) },
+                                                        onReloadOrStop = { viewModel.reloadOrStop() },
+                                                        onToggleBookmark = { viewModel.toggleBookmarkForActiveTab() },
+                                                        onShieldClick = { viewModel.setSiteShieldOpen(true) },
+                                                        onSwipeTab = { viewModel.switchAdjacentTab(it) },
+                                                        onOpenReaderMode = { viewModel.openReaderMode() },
+                                                        onOpenTranslate = { viewModel.setTranslateSheetOpen(true) },
+                                                        onOpenVerticalTabs = null,
+                                                        onCollapse = { viewModel.setAddressBarExpanded(false) },
+                                                    )
+                                                }
+                                            }
                                         }
-                                        MonoAddressBar(
-                                            activeTab = activeTab,
-                                            blockedCountOnTab = blockedOnTabCount,
-                                            adBlockActiveForSite = currentSiteAdBlockEnabled && prefs.adBlockMasterEnabled,
-                                            isBookmarked = isBookmarked,
-                                            compactMode = prefs.compactModeEnabled,
-                                            showPerfHud = showPerfHud,
-                                            suggestions = omniboxSuggestions,
-                                            onQueryChange = { viewModel.updateOmniboxQuery(it) },
-                                            onSubmitInput = { viewModel.navigateToInput(it) },
-                                            onReloadOrStop = { viewModel.reloadOrStop() },
-                                            onToggleBookmark = { viewModel.toggleBookmarkForActiveTab() },
-                                            onShieldClick = { viewModel.setSiteShieldOpen(true) },
-                                            onSwipeTab = { viewModel.switchAdjacentTab(it) },
-                                            onOpenReaderMode = { viewModel.openReaderMode() },
-                                            onOpenTranslate = { viewModel.setTranslateSheetOpen(true) },
-                                            onOpenVerticalTabs = if (useDrawer) {
-                                                { coroutineScope.launch { drawerState.open() } }
-                                            } else null,
-                                        )
                                     }
 
                                     if (findBarVisible) {
@@ -307,25 +349,63 @@ fun MonoBrowserRoot(
                                         )
                                     }
 
-                                    val secTab = secondaryTab
-                                    if (splitScreenEnabled && secTab != null) {
-                                        if (isWideScreen) {
-                                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                                BrowserViewportPane(
-                                                    tab = primaryTab,
-                                                    prefs = prefs,
-                                                    activeProfile = activeProfile,
-                                                    isFocused = activePaneIndex == 0,
-                                                    showFocusBorder = true,
-                                                    onFocus = { viewModel.focusPane(0) },
-                                                    viewModel = viewModel,
-                                                    adBlockStats = adBlockStats,
-                                                    shortcuts = shortcuts,
-                                                    recentHistory = recentHistory,
-                                                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                                                )
-                                                Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(palette.border))
-                                                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        val secTab = secondaryTab
+                                        if (splitScreenEnabled && secTab != null) {
+                                            if (isWideScreen) {
+                                                Row(modifier = Modifier.fillMaxSize()) {
+                                                    BrowserViewportPane(
+                                                        tab = primaryTab,
+                                                        prefs = prefs,
+                                                        activeProfile = activeProfile,
+                                                        isFocused = activePaneIndex == 0,
+                                                        showFocusBorder = true,
+                                                        onFocus = { viewModel.focusPane(0) },
+                                                        viewModel = viewModel,
+                                                        adBlockStats = adBlockStats,
+                                                        shortcuts = shortcuts,
+                                                        recentHistory = recentHistory,
+                                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                    )
+                                                    Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(palette.border))
+                                                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                                        SplitPaneHeaderBar(
+                                                            paneTab = secTab,
+                                                            allTabs = workspaceTabs,
+                                                            isFocused = activePaneIndex == 1,
+                                                            onSelectTab = { viewModel.setSecondaryTab(it) },
+                                                            onCloseSplit = { viewModel.toggleSplitScreen() },
+                                                        )
+                                                        BrowserViewportPane(
+                                                            tab = secTab,
+                                                            prefs = prefs,
+                                                            activeProfile = activeProfile,
+                                                            isFocused = activePaneIndex == 1,
+                                                            showFocusBorder = true,
+                                                            onFocus = { viewModel.focusPane(1) },
+                                                            viewModel = viewModel,
+                                                            adBlockStats = adBlockStats,
+                                                            shortcuts = shortcuts,
+                                                            recentHistory = recentHistory,
+                                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Column(modifier = Modifier.fillMaxSize()) {
+                                                    BrowserViewportPane(
+                                                        tab = primaryTab,
+                                                        prefs = prefs,
+                                                        activeProfile = activeProfile,
+                                                        isFocused = activePaneIndex == 0,
+                                                        showFocusBorder = true,
+                                                        onFocus = { viewModel.focusPane(0) },
+                                                        viewModel = viewModel,
+                                                        adBlockStats = adBlockStats,
+                                                        shortcuts = shortcuts,
+                                                        recentHistory = recentHistory,
+                                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                                    )
                                                     SplitPaneHeaderBar(
                                                         paneTab = secTab,
                                                         allTabs = workspaceTabs,
@@ -349,94 +429,115 @@ fun MonoBrowserRoot(
                                                 }
                                             }
                                         } else {
-                                            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                                BrowserViewportPane(
-                                                    tab = primaryTab,
-                                                    prefs = prefs,
-                                                    activeProfile = activeProfile,
-                                                    isFocused = activePaneIndex == 0,
-                                                    showFocusBorder = true,
-                                                    onFocus = { viewModel.focusPane(0) },
-                                                    viewModel = viewModel,
-                                                    adBlockStats = adBlockStats,
-                                                    shortcuts = shortcuts,
-                                                    recentHistory = recentHistory,
-                                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                                )
-                                                SplitPaneHeaderBar(
-                                                    paneTab = secTab,
-                                                    allTabs = workspaceTabs,
-                                                    isFocused = activePaneIndex == 1,
-                                                    onSelectTab = { viewModel.setSecondaryTab(it) },
-                                                    onCloseSplit = { viewModel.toggleSplitScreen() },
-                                                )
-                                                BrowserViewportPane(
-                                                    tab = secTab,
-                                                    prefs = prefs,
-                                                    activeProfile = activeProfile,
-                                                    isFocused = activePaneIndex == 1,
-                                                    showFocusBorder = true,
-                                                    onFocus = { viewModel.focusPane(1) },
-                                                    viewModel = viewModel,
-                                                    adBlockStats = adBlockStats,
-                                                    shortcuts = shortcuts,
-                                                    recentHistory = recentHistory,
-                                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                                )
-                                            }
+                                            BrowserViewportPane(
+                                                tab = activeTab,
+                                                prefs = prefs,
+                                                activeProfile = activeProfile,
+                                                isFocused = true,
+                                                showFocusBorder = false,
+                                                onFocus = { viewModel.focusPane(0) },
+                                                viewModel = viewModel,
+                                                adBlockStats = adBlockStats,
+                                                shortcuts = shortcuts,
+                                                recentHistory = recentHistory,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
                                         }
-                                    } else {
-                                        BrowserViewportPane(
-                                            tab = activeTab,
-                                            prefs = prefs,
-                                            activeProfile = activeProfile,
-                                            isFocused = true,
-                                            showFocusBorder = false,
-                                            onFocus = { viewModel.focusPane(0) },
-                                            viewModel = viewModel,
-                                            adBlockStats = adBlockStats,
-                                            shortcuts = shortcuts,
-                                            recentHistory = recentHistory,
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                        )
-                                    }
 
-                                    if (prefs.addressBarPosition == AddressBarPosition.BOTTOM) {
-                                        MonoAddressBar(
+                                        FloatingOverlayLayer(
+                                            state = overlayState,
                                             activeTab = activeTab,
-                                            blockedCountOnTab = blockedOnTabCount,
-                                            adBlockActiveForSite = currentSiteAdBlockEnabled && prefs.adBlockMasterEnabled,
+                                            allTabs = tabs,
+                                            workspaceTabs = workspaceTabs,
                                             isBookmarked = isBookmarked,
-                                            compactMode = prefs.compactModeEnabled,
-                                            showPerfHud = showPerfHud,
-                                            suggestions = omniboxSuggestions,
-                                            onQueryChange = { viewModel.updateOmniboxQuery(it) },
-                                            onSubmitInput = { viewModel.navigateToInput(it) },
-                                            onReloadOrStop = { viewModel.reloadOrStop() },
-                                            onToggleBookmark = { viewModel.toggleBookmarkForActiveTab() },
-                                            onShieldClick = { viewModel.setSiteShieldOpen(true) },
-                                            onSwipeTab = { viewModel.switchAdjacentTab(it) },
-                                            onOpenReaderMode = { viewModel.openReaderMode() },
-                                            onOpenTranslate = { viewModel.setTranslateSheetOpen(true) },
-                                            onOpenVerticalTabs = if (useDrawer) {
-                                                { coroutineScope.launch { drawerState.open() } }
-                                            } else null,
+                                            isShortcut = isShortcut,
+                                            tocHeadings = overlayTocHeadings,
+                                            pageLinks = overlayPageLinks,
+                                            store = viewModel.overlayStore,
+                                            callbacks = viewModel.overlayCallbacks,
+                                            modifier = Modifier.fillMaxSize(),
                                         )
+
+                                        if (effectiveChromeHidden) {
+                                            MonoHiddenChromeRestorePill(
+                                                overlayActive = overlayState.activeTool != null,
+                                                onShowBars = { viewModel.setChromeHidden(false) },
+                                                onOpenOverlays = { viewModel.overlayStore.openHub() },
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                                    .padding(end = 12.dp, bottom = 12.dp),
+                                            )
+                                        }
                                     }
 
-                                    MonoBottomToolbar(
-                                        toolbarOrder = prefs.toolbarOrder,
-                                        canGoBack = activeTab?.canGoBack == true || activeTab?.isHomepage == false,
-                                        canGoForward = activeTab?.canGoForward == true,
-                                        tabCount = workspaceTabs.size,
-                                        compactMode = prefs.compactModeEnabled,
-                                        onHome = { viewModel.goHome() },
-                                        onBack = { viewModel.goBack() },
-                                        onForward = { viewModel.goForward() },
-                                        onNewTab = { viewModel.createNewTab() },
-                                        onOpenTabs = { viewModel.navigateTo(BrowserDestination.TabOverview) },
-                                        onOpenMenu = { viewModel.setMenuSheetOpen(true) },
-                                    )
+                                    AnimatedVisibility(
+                                        visible = !effectiveChromeHidden,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut(),
+                                    ) {
+                                        Column {
+                                            if (prefs.addressBarPosition == AddressBarPosition.BOTTOM) {
+                                                if (!showTopHorizontalTabs && !addressBarExpanded) {
+                                                    MonoCompactTopTabBar(
+                                                        tabs = workspaceTabs,
+                                                        activeTab = activeTab,
+                                                        activeTabId = activeTabId,
+                                                        showHorizontalTabs = false,
+                                                        addressBarExpanded = false,
+                                                        showPerfHud = showPerfHud,
+                                                        blockedCountOnTab = blockedOnTabCount,
+                                                        onSelectTab = { viewModel.switchToTab(it) },
+                                                        onToggleAddressBar = { viewModel.setAddressBarExpanded(true) },
+                                                        onCloseTab = { viewModel.closeTab(it) },
+                                                        onNewTab = { viewModel.createNewTab() },
+                                                        onSwipeTab = { viewModel.switchAdjacentTab(it) },
+                                                        onOpenVerticalTabs = if (useDrawer) {
+                                                            { coroutineScope.launch { drawerState.open() } }
+                                                        } else null,
+                                                    )
+                                                }
+                                                AnimatedVisibility(visible = addressBarExpanded) {
+                                                    MonoAddressBar(
+                                                        activeTab = activeTab,
+                                                        blockedCountOnTab = blockedOnTabCount,
+                                                        adBlockActiveForSite = currentSiteAdBlockEnabled && prefs.adBlockMasterEnabled,
+                                                        isBookmarked = isBookmarked,
+                                                        compactMode = prefs.compactModeEnabled,
+                                                        showPerfHud = showPerfHud,
+                                                        suggestions = omniboxSuggestions,
+                                                        onQueryChange = { viewModel.updateOmniboxQuery(it) },
+                                                        onSubmitInput = { viewModel.navigateToInput(it) },
+                                                        onReloadOrStop = { viewModel.reloadOrStop() },
+                                                        onToggleBookmark = { viewModel.toggleBookmarkForActiveTab() },
+                                                        onShieldClick = { viewModel.setSiteShieldOpen(true) },
+                                                        onSwipeTab = { viewModel.switchAdjacentTab(it) },
+                                                        onOpenReaderMode = { viewModel.openReaderMode() },
+                                                        onOpenTranslate = { viewModel.setTranslateSheetOpen(true) },
+                                                        onOpenVerticalTabs = null,
+                                                        onCollapse = { viewModel.setAddressBarExpanded(false) },
+                                                    )
+                                                }
+                                            }
+
+                                            MonoBottomToolbar(
+                                                toolbarOrder = prefs.toolbarOrder,
+                                                canGoBack = activeTab?.canGoBack == true || activeTab?.isHomepage == false,
+                                                canGoForward = activeTab?.canGoForward == true,
+                                                tabCount = workspaceTabs.size,
+                                                compactMode = prefs.compactModeEnabled,
+                                                showTabControls = showTabControlsInBottom,
+                                                overlayActive = overlayState.activeTool != null,
+                                                onHome = { viewModel.goHome() },
+                                                onBack = { viewModel.goBack() },
+                                                onForward = { viewModel.goForward() },
+                                                onNewTab = { viewModel.createNewTab() },
+                                                onOpenTabs = { viewModel.navigateTo(BrowserDestination.TabOverview) },
+                                                onOpenOverlays = { viewModel.overlayStore.openHub() },
+                                                onOpenMenu = { viewModel.setMenuSheetOpen(true) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -653,6 +754,7 @@ fun MonoBrowserRoot(
                 onSetAddressBarPos = { viewModel.setAddressBarPosition(it) },
                 onSetTabLayoutMode = { viewModel.setTabLayoutMode(it) },
                 onSetCompactMode = { viewModel.setCompactMode(it) },
+                onSetAutoHideToolbars = { viewModel.setAutoHideToolbars(it) },
                 onSetShowRecentlyVisited = { viewModel.setShowRecentlyVisited(it) },
                 onSetHomepageBgStyle = { viewModel.setHomepageBgStyle(it) },
                 onSetToolbarOrder = { viewModel.setToolbarOrder(it) },
@@ -741,6 +843,10 @@ fun MonoBrowserRoot(
                 onOpenHistory = { viewModel.navigateTo(BrowserDestination.History) },
                 onOpenDownloads = { viewModel.navigateTo(BrowserDestination.Downloads) },
                 onOpenPluginsExtensions = { viewModel.navigateTo(BrowserDestination.PluginsAndExtensions) },
+                onOpenOverlays = {
+                    viewModel.setMenuSheetOpen(false)
+                    viewModel.overlayStore.openHub()
+                },
                 onOpenReaderMode = {
                     viewModel.setMenuSheetOpen(false)
                     viewModel.openReaderMode()
@@ -851,6 +957,14 @@ fun MonoBrowserRoot(
                 headings = headings,
                 onSelectHeading = { viewModel.jumpToTocHeading(it) },
                 onDismiss = { viewModel.dismissToc() },
+            )
+        }
+
+        if (overlayState.hubOpen) {
+            OverlayHubSheet(
+                state = overlayState,
+                onSelectTool = { tool -> viewModel.summonOverlay(tool) },
+                onDismiss = { viewModel.overlayStore.closeHub() },
             )
         }
 

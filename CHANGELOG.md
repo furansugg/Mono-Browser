@@ -1,5 +1,19 @@
 # Changelog
 
+## Mono Browser 1.2
+### ✨ New Features — 30 Offline Browser Overlays (Zero AI, Pure Tools)
+- Summon floating, draggable, and minimizable browser tool overlays over any webpage from the bottom toolbar, menu, or `>overlays` command:
+  - **📝 Notes & Reading (1–10)**: Quick Sticky Note, Highlights Panel, Bookmark Floater, Link Bin, Page Outline, Font Resizer, Dark Mode Toggle, Reading Ruler, Word Counter, Pin Snippet.
+  - **⏱️ Time & Focus (11–20)**: Pomodoro Timer (25m/5m), Stopwatch, Countdown, Time Tracker, Date & Day Calendar, Session Counter, Distraction Reminder, Tab Counter, Quick Alarm, Progress Tracker.
+  - **🛠️ Quick Utilities (21–30)**: Floating Calculator, Unit Converter (Length, Weight, Temp, Currency), Color Picker, QR Generator, Clipboard Pad, Scroll To Top/Bottom, Page Zoom Slider, Clear Cache Button, External Link Warning, Custom Keyboard Shortcuts.
+
+### ⚡ Improvements — Maximized Content Space & Cleaner Chrome
+- **Unified Slim Top Bar & On-Tap URL/Shield**: Folded the stacked header and permanent URL + tracker counter bar into a single compact 40dp top tab/site bar; tapping the active tab expands full URL editing and Privacy Shield controls on demand.
+- **Auto-Hide Bars on Scroll**: Smoothly hides top and bottom bars when scrolling down webpages and reveals them on scroll up or via a compact floating restore pill (toggleable in Appearance Settings).
+- **Removed Duplicate Tab Controls**: Removed redundant New Tab and Tabs buttons from the bottom toolbar whenever the top tab strip or tablet rail is active.
+
+---
+
 ## Mono Browser 1.11
 ### 🐛 Bug Fixes
 - Fixed Google Sign-In and third-party OAuth login compatibility ("This browser or app may not be secure") by removing WebView markers from the User-Agent and Client Hints, suppressing the `X-Requested-With` package header, preserving OAuth sign-in cookies/parameters, and properly opening `window.open` login popups.
