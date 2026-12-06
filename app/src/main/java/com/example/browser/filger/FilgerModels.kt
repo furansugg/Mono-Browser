@@ -201,7 +201,7 @@ object FilgerUrlNormalizer {
     fun extractUrlFromSharedText(rawText: String?): String? {
         if (rawText.isNullOrBlank()) return null
         val match = Regex("https?://[^\\s<>\"'\\])]+", RegexOption.IGNORE_CASE).find(rawText)
-        return match?.value?.trimEnd('.', ',', ';', ')', ']')
+        return match?.value?.trimEnd('.', ',', ';', ':', '!', ')', ']', '}')
     }
 }
 
