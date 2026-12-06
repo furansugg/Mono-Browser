@@ -34,6 +34,9 @@ data class EngineDownloadRequest(
     val contentDisposition: String?,
     val mimeType: String?,
     val contentLength: Long,
+    val pageUrl: String = "",
+    val pageTitle: String = "",
+    val cookieHeader: String = "",
 )
 
 data class PendingSitePermission(

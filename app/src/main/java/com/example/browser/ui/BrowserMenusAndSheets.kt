@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -286,7 +287,11 @@ fun BrowserMenuSheet(
     compactMode: Boolean,
     splitScreenEnabled: Boolean,
     activeAddonsCount: Int,
+    filgerConnected: Boolean = false,
+    filgerMediaCount: Int = 0,
     onDismiss: () -> Unit,
+    onOpenFilger: () -> Unit = {},
+    onSendPageToFilger: () -> Unit = {},
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onOpenProfiles: () -> Unit,
@@ -442,6 +447,16 @@ fun BrowserMenuSheet(
             ) {
                 MenuGridTile(Icons.Default.Add, "New Tab", onNewTab, "menu_new_tab")
                 MenuGridTile(Icons.Default.VisibilityOff, "Private Tab", onNewPrivateTab, "menu_private_tab")
+                MenuGridTile(
+                    Icons.Default.CloudDownload,
+                    when {
+                        filgerMediaCount > 0 -> "Filger ($filgerMediaCount)"
+                        filgerConnected -> "Filger Server"
+                        else -> "Connect Filger"
+                    },
+                    onOpenFilger,
+                    "menu_filger",
+                )
                 MenuGridTile(Icons.Default.Bookmark, "Bookmarks", onOpenBookmarks, "menu_bookmarks")
                 MenuGridTile(Icons.Default.History, "History", onOpenHistory, "menu_history")
                 MenuGridTile(Icons.Default.Download, "Downloads", onOpenDownloads, "menu_downloads")
@@ -476,6 +491,11 @@ fun BrowserMenuSheet(
                     onClick = onToggleSplitScreen,
                 )
                 if (onPage) {
+                    MenuActionRow(
+                        icon = Icons.Default.CloudDownload,
+                        label = "Send Page to Filger Server",
+                        onClick = onSendPageToFilger,
+                    )
                     MenuActionRow(
                         icon = Icons.Default.Translate,
                         label = if (activeTab?.isTranslated == true) "Page Translation (Active)" else "Translate Page",

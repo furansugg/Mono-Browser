@@ -70,6 +70,11 @@ import com.example.browser.bookmarks.HistoryScreen
 import com.example.browser.downloads.DownloadsScreen
 import com.example.browser.engine.BrowserUrlUtils
 import com.example.browser.extensions.PluginsAndExtensionsScreen
+import com.example.browser.filger.FilgerDownloadInterceptDialog
+import com.example.browser.filger.FilgerFloatingGrabberPill
+import com.example.browser.filger.FilgerGrabberSheet
+import com.example.browser.filger.FilgerMediaCategory
+import com.example.browser.filger.FilgerMediaSniffer
 import com.example.browser.home.MonoHomeScreen
 import com.example.browser.overlays.FloatingOverlayLayer
 import com.example.browser.overlays.OverlayHubSheet
@@ -156,6 +161,18 @@ fun MonoBrowserRoot(
     val addressBarExpanded by viewModel.addressBarExpanded.collectAsStateWithLifecycle()
     val overlayTocHeadings by viewModel.overlayTocHeadings.collectAsStateWithLifecycle()
     val overlayPageLinks by viewModel.overlayPageLinks.collectAsStateWithLifecycle()
+    val filgerSettings by viewModel.filgerSettings.collectAsStateWithLifecycle()
+    val filgerMediaByTab by viewModel.filgerMediaByTab.collectAsStateWithLifecycle()
+    val filgerSheetOpen by viewModel.filgerSheetOpen.collectAsStateWithLifecycle()
+    val filgerSheetInitialTab by viewModel.filgerSheetInitialTab.collectAsStateWithLifecycle()
+    val filgerPrefillUrl by viewModel.filgerPrefillUrl.collectAsStateWithLifecycle()
+    val filgerMounts by viewModel.filgerMounts.collectAsStateWithLifecycle()
+    val filgerServerStatus by viewModel.filgerServerStatus.collectAsStateWithLifecycle()
+    val filgerQueue by viewModel.filgerQueue.collectAsStateWithLifecycle()
+    val filgerQueueLoading by viewModel.filgerQueueLoading.collectAsStateWithLifecycle()
+    val filgerBusy by viewModel.filgerBusy.collectAsStateWithLifecycle()
+    val filgerConnectionError by viewModel.filgerConnectionError.collectAsStateWithLifecycle()
+    val pendingFilgerDownload by viewModel.pendingFilgerDownload.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
@@ -188,6 +205,24 @@ fun MonoBrowserRoot(
     val isShortcut = activeTab?.let { t -> shortcuts.any { it.url == t.url && t.url.isNotBlank() } } ?: false
 
     val focusedTabId = activeTab?.id
+    val filgerTabItems = remember(focusedTabId, filgerMediaByTab) {
+        focusedTabId?.let { filgerMediaByTab[it] }.orEmpty()
+    }
+    val filgerTabMediaCount = remember(filgerTabItems) {
+        filgerTabItems.count { it.category != FilgerMediaCategory.SUBTITLE }
+    }
+    val filgerTabSubCount = remember(filgerTabItems) {
+        filgerTabItems.count { it.category == FilgerMediaCategory.SUBTITLE }
+    }
+    val filgerActiveQueueCount = remember(filgerQueue) {
+        filgerQueue.count { it.isActive }
+    }
+    val filgerIsYtdlpPage = remember(activeTab?.url, filgerSettings.serverUrl) {
+        val u = activeTab?.url.orEmpty()
+        u.isNotBlank() &&
+            !FilgerMediaSniffer.isFilgerOwnUrl(u, filgerSettings.serverUrl) &&
+            FilgerMediaSniffer.isYtdlpFriendlyHost(u)
+    }
     val blockedOnTabCount = remember(focusedTabId, tabEventsRevision) {
         focusedTabId?.let { viewModel.getTabBlockedCount(it) } ?: 0L
     }
@@ -457,6 +492,23 @@ fun MonoBrowserRoot(
                                             callbacks = viewModel.overlayCallbacks,
                                             modifier = Modifier.fillMaxSize(),
                                         )
+
+                                        if (filgerSettings.showFloatingPill &&
+                                            activeTab?.isHomepage == false &&
+                                            (filgerTabMediaCount > 0 || filgerIsYtdlpPage || filgerActiveQueueCount > 0)
+                                        ) {
+                                            FilgerFloatingGrabberPill(
+                                                mediaCount = filgerTabMediaCount,
+                                                subtitleCount = filgerTabSubCount,
+                                                activeQueueCount = filgerActiveQueueCount,
+                                                isYtdlpFriendly = filgerIsYtdlpPage,
+                                                isConnected = filgerSettings.isConfigured,
+                                                onClick = { viewModel.openFilgerSheet(initialTab = 0) },
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(start = 12.dp, bottom = 12.dp),
+                                            )
+                                        }
 
                                         if (effectiveChromeHidden) {
                                             MonoHiddenChromeRestorePill(
@@ -817,7 +869,20 @@ fun MonoBrowserRoot(
                 compactMode = prefs.compactModeEnabled,
                 splitScreenEnabled = splitScreenEnabled,
                 activeAddonsCount = prefs.enabledPluginIds.size + prefs.enabledExtensionIds.size,
+                filgerConnected = filgerSettings.isConfigured,
+                filgerMediaCount = filgerTabMediaCount,
                 onDismiss = { viewModel.setMenuSheetOpen(false) },
+                onOpenFilger = { viewModel.openFilgerSheet(initialTab = 0) },
+                onSendPageToFilger = {
+                    val u = activeTab?.url.orEmpty()
+                    viewModel.setMenuSheetOpen(false)
+                    if (u.isNotBlank()) {
+                        viewModel.sendUrlToFilger(
+                            url = u,
+                            engine = if (filgerIsYtdlpPage) "ytdlp" else "auto",
+                        )
+                    }
+                },
                 onNewTab = {
                     viewModel.setMenuSheetOpen(false)
                     viewModel.createNewTab()
@@ -965,6 +1030,54 @@ fun MonoBrowserRoot(
                 state = overlayState,
                 onSelectTool = { tool -> viewModel.summonOverlay(tool) },
                 onDismiss = { viewModel.overlayStore.closeHub() },
+            )
+        }
+
+        if (filgerSheetOpen) {
+            FilgerGrabberSheet(
+                initialTab = filgerSheetInitialTab,
+                prefillUrl = filgerPrefillUrl,
+                pageUrl = activeTab?.url.orEmpty(),
+                pageTitle = activeTab?.title.orEmpty(),
+                settings = filgerSettings,
+                mounts = filgerMounts,
+                serverStatus = filgerServerStatus,
+                capturedItems = filgerTabItems,
+                serverQueue = filgerQueue,
+                queueLoading = filgerQueueLoading,
+                busy = filgerBusy,
+                connectionError = filgerConnectionError,
+                onDismiss = { viewModel.closeFilgerSheet() },
+                onConnectQuickCode = { viewModel.connectFilgerWithQuickCode(it) },
+                onConnectManual = { url, token -> viewModel.connectFilgerManual(url, token) },
+                onDisconnect = { viewModel.disconnectFilger() },
+                onSelectDestination = { mountId, dir -> viewModel.setFilgerDestination(mountId, dir) },
+                onListDirs = { mountId, dir -> viewModel.listFilgerDirs(mountId, dir) },
+                onSendMediaItem = { item, engine, fn -> viewModel.sendMediaItemToFilger(item, engine, fn) },
+                onSendUrl = { url, engine, fn -> viewModel.sendUrlToFilger(url, engine, fn) },
+                onScanDom = { viewModel.scanActiveTabDomMedia() },
+                onClearCaptured = { viewModel.clearActiveTabFilgerMedia() },
+                onRefreshQueue = { viewModel.refreshFilgerQueue() },
+                onControlTask = { id, action -> viewModel.controlFilgerTask(id, action) },
+                onOpenFilgerWeb = { viewModel.openFilgerServerInTab() },
+                onToggleAutoPairSubs = { viewModel.setFilgerAutoPairSubtitles(it) },
+                onToggleIncludeCookies = { viewModel.setFilgerIncludeCookies(it) },
+                onToggleFilterSegments = { viewModel.setFilgerFilterSegments(it) },
+                onToggleFloatingPill = { viewModel.setFilgerShowFloatingPill(it) },
+                onToggleInterceptDownloads = { viewModel.setFilgerInterceptDownloads(it) },
+            )
+        }
+
+        pendingFilgerDownload?.let { pending ->
+            val mountLabel = filgerMounts.firstOrNull { it.id == filgerSettings.defaultMountId }?.name
+                ?: filgerMounts.firstOrNull { it.isWritable }?.name
+                ?: "Default Mount"
+            FilgerDownloadInterceptDialog(
+                pending = pending,
+                destinationLabel = "$mountLabel:${filgerSettings.defaultTargetDir.ifBlank { "/" }}",
+                onSendToServer = { viewModel.resolvePendingFilgerDownload(sendToServer = true) },
+                onDownloadToPhone = { viewModel.resolvePendingFilgerDownload(sendToServer = false) },
+                onDismiss = { viewModel.dismissPendingFilgerDownload() },
             )
         }
 

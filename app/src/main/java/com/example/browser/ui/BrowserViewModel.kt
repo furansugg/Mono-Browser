@@ -22,6 +22,18 @@ import com.example.browser.engine.PendingSitePermission
 import com.example.browser.engine.ReaderArticle
 import com.example.browser.engine.SiteCapability
 import com.example.browser.extensions.TocHeading
+import com.example.browser.filger.CapturedMediaItem
+import com.example.browser.filger.FilgerDirNode
+import com.example.browser.filger.FilgerDownloadTask
+import com.example.browser.filger.FilgerMediaCategory
+import com.example.browser.filger.FilgerMediaSniffer
+import com.example.browser.filger.FilgerMount
+import com.example.browser.filger.FilgerQuickConnect
+import com.example.browser.filger.FilgerServerStatus
+import com.example.browser.filger.FilgerSettings
+import com.example.browser.filger.FilgerSubtitleTarget
+import com.example.browser.filger.FilgerUrlNormalizer
+import com.example.browser.filger.PendingFilgerDownloadChoice
 import com.example.browser.privacy.PrivacyUrlSanitizer
 import com.example.browser.storage.AddressBarPosition
 import com.example.browser.storage.BgImageScaleMode
@@ -112,7 +124,45 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val prefsStore = app.preferences
     val adBlockEngine = app.adBlockEngine
     val downloadManager = app.downloadManager
+    val filgerSettingsStore = app.filgerSettingsStore
+    val filgerApiClient = app.filgerApiClient
     private val pageTranslator = PageTranslator()
+
+    private val _filgerSettings = MutableStateFlow(FilgerSettings())
+    val filgerSettings: StateFlow<FilgerSettings> = _filgerSettings.asStateFlow()
+
+    val filgerSniffer = FilgerMediaSniffer { _filgerSettings.value }
+    val filgerMediaByTab: StateFlow<Map<String, List<CapturedMediaItem>>> = filgerSniffer.mediaByTab
+
+    private val _filgerSheetOpen = MutableStateFlow(false)
+    val filgerSheetOpen: StateFlow<Boolean> = _filgerSheetOpen.asStateFlow()
+
+    private val _filgerSheetInitialTab = MutableStateFlow(0)
+    val filgerSheetInitialTab: StateFlow<Int> = _filgerSheetInitialTab.asStateFlow()
+
+    private val _filgerPrefillUrl = MutableStateFlow<String?>(null)
+    val filgerPrefillUrl: StateFlow<String?> = _filgerPrefillUrl.asStateFlow()
+
+    private val _filgerMounts = MutableStateFlow<List<FilgerMount>>(emptyList())
+    val filgerMounts: StateFlow<List<FilgerMount>> = _filgerMounts.asStateFlow()
+
+    private val _filgerServerStatus = MutableStateFlow<FilgerServerStatus?>(null)
+    val filgerServerStatus: StateFlow<FilgerServerStatus?> = _filgerServerStatus.asStateFlow()
+
+    private val _filgerQueue = MutableStateFlow<List<FilgerDownloadTask>>(emptyList())
+    val filgerQueue: StateFlow<List<FilgerDownloadTask>> = _filgerQueue.asStateFlow()
+
+    private val _filgerQueueLoading = MutableStateFlow(false)
+    val filgerQueueLoading: StateFlow<Boolean> = _filgerQueueLoading.asStateFlow()
+
+    private val _filgerBusy = MutableStateFlow(false)
+    val filgerBusy: StateFlow<Boolean> = _filgerBusy.asStateFlow()
+
+    private val _filgerConnectionError = MutableStateFlow<String?>(null)
+    val filgerConnectionError: StateFlow<String?> = _filgerConnectionError.asStateFlow()
+
+    private val _pendingFilgerDownload = MutableStateFlow<PendingFilgerDownloadChoice?>(null)
+    val pendingFilgerDownload: StateFlow<PendingFilgerDownloadChoice?> = _pendingFilgerDownload.asStateFlow()
 
     private val _prefs = MutableStateFlow(BrowserPreferencesState())
     val prefs: StateFlow<BrowserPreferencesState> = _prefs.asStateFlow()
@@ -362,8 +412,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         },
         onDownloadRequested = { req ->
-            downloadManager.enqueueDownload(req)
-            showToast("Downloading ${android.webkit.URLUtil.guessFileName(req.url, req.contentDisposition, req.mimeType)}")
+            val fSettings = _filgerSettings.value
+            if (fSettings.isConfigured && fSettings.interceptDownloadsToServer) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    _pendingFilgerDownload.value = PendingFilgerDownloadChoice(
+                        request = req,
+                        pageUrl = req.pageUrl.ifBlank { activeTab.value?.url.orEmpty() },
+                        pageTitle = req.pageTitle.ifBlank { activeTab.value?.title.orEmpty() },
+                        cookieHeader = req.cookieHeader,
+                    )
+                }
+            } else {
+                downloadManager.enqueueDownload(req)
+                showToast("Downloading ${android.webkit.URLUtil.guessFileName(req.url, req.contentDisposition, req.mimeType)}")
+            }
         },
         onPermissionPrompt = { req ->
             viewModelScope.launch(Dispatchers.Main) { _pendingPermission.value = req }
@@ -393,6 +455,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _chromeHidden.value = hideChrome
             }
         },
+        onMainPageNavigationStarted = { tabId, _ ->
+            filgerSniffer.clearTab(tabId)
+        },
+        onNetworkRequestObserved = { tabId, url, headers, pageUrl, pageTitle, cookie ->
+            filgerSniffer.observeNetworkRequest(
+                tabId = tabId,
+                requestUrl = url,
+                requestHeaders = headers,
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                cookieHeader = cookie,
+            )
+        },
+        onDomMediaObserved = { tabId, url, category, lang, label, pageUrl, pageTitle, ua, cookie ->
+            filgerSniffer.observeDomDiscovered(
+                tabId = tabId,
+                url = url,
+                categoryHint = category,
+                langHint = lang,
+                labelHint = label,
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                userAgent = ua,
+                cookieHeader = cookie,
+            )
+        },
     )
 
     init {
@@ -401,6 +489,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 prefsStore.preferencesFlow.collect { latest ->
                     _prefs.value = latest
                     webViewPool.applySettingsToAll(latest)
+                }
+            }
+            launch {
+                var syncedConfigKey = ""
+                filgerSettingsStore.settingsFlow.collect { latest ->
+                    _filgerSettings.value = latest
+                    val key = "${latest.serverUrl}|${latest.apiToken}"
+                    if (latest.isConfigured && key != syncedConfigKey) {
+                        syncedConfigKey = key
+                        launch { refreshFilgerConnectionSilently(latest) }
+                    } else if (!latest.isConfigured) {
+                        syncedConfigKey = ""
+                        _filgerMounts.value = emptyList()
+                        _filgerServerStatus.value = null
+                        _filgerQueue.value = emptyList()
+                    }
                 }
             }
             launch {
@@ -1016,6 +1120,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             cmd == "bookmarks" -> navigateTo(BrowserDestination.Bookmarks)
             cmd == "history" -> navigateTo(BrowserDestination.History)
             cmd == "downloads" -> navigateTo(BrowserDestination.Downloads)
+            cmd == "filger" || cmd == "server" -> openFilgerSheet()
             cmd == "settings" -> navigateTo(BrowserDestination.Settings)
             cmd == "adblock" || cmd == "shield" -> navigateTo(BrowserDestination.AdBlockSettings)
             cmd == "plugins" || cmd == "extensions" -> navigateTo(BrowserDestination.PluginsAndExtensions)
@@ -1223,6 +1328,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val closing = _tabs.value.firstOrNull { it.id == tabId } ?: return
         webViewPool.destroySession(tabId)
         adBlockEngine.resetTabStats(tabId)
+        filgerSniffer.clearTab(tabId)
 
         if (!closing.isPrivate && closing.url.isNotBlank()) {
             _closedTabs.update { list ->
@@ -1303,6 +1409,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val pid = _prefs.value.activeProfileId
         viewModelScope.launch {
             webViewPool.destroyAll()
+            filgerSniffer.clearAll()
             webViewPool.clearAllBrowsingData(profileId = pid, clearCookies = true, clearCache = true)
             withContext(Dispatchers.IO) {
                 db.savedTabDao().deleteByProfile(pid)
@@ -1696,6 +1803,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 OmniboxSuggestion("Open Bookmarks", ">bookmarks", false, "bookmarks"),
                 OmniboxSuggestion("Open History", ">history", false, "history"),
                 OmniboxSuggestion("Open Downloads", ">downloads", false, "downloads"),
+                OmniboxSuggestion("Open Filger Server Client", ">filger", false, "filger"),
                 OmniboxSuggestion("Open Ad Blocker", ">adblock", false, "adblock"),
                 OmniboxSuggestion("Open Settings", ">settings", false, "settings"),
             ) + workspaces.value.map { ws ->
@@ -1848,6 +1956,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         title = webAppTitle,
                     )
                 launchWebApp(stored)
+            }
+            return
+        }
+
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val sharedUrl = FilgerUrlNormalizer.extractUrlFromSharedText(sharedText)
+            if (!sharedUrl.isNullOrBlank()) {
+                _standaloneWebApp.value = null
+                viewModelScope.launch {
+                    if (!_isInitialized.value) _isInitialized.first { it }
+                    _destination.value = BrowserDestination.Browser
+                    openFilgerSheet(initialTab = 0, prefillUrl = sharedUrl)
+                }
             }
             return
         }
@@ -2189,6 +2311,311 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!tab.isPrivate) {
             viewModelScope.launch(Dispatchers.IO) { db.savedTabDao().upsert(tab.toSavedEntity()) }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Filger Server Client Actions (100% Server-Side Downloads)
+    // -----------------------------------------------------------------------
+
+    private suspend fun refreshFilgerConnectionSilently(settings: FilgerSettings) {
+        filgerApiClient.testConnection(settings.serverUrl, settings.apiToken)
+            .onSuccess { info ->
+                _filgerMounts.value = info.mounts
+                _filgerServerStatus.value = info.status
+                _filgerConnectionError.value = null
+                val writable = info.mounts.filter { it.isWritable }
+                val currentMount = settings.defaultMountId
+                if (currentMount.isBlank() || writable.none { it.id == currentMount }) {
+                    val autoMount = writable.firstOrNull()?.id.orEmpty()
+                    if (autoMount.isNotBlank()) {
+                        filgerSettingsStore.setDefaultDestination(autoMount, settings.defaultTargetDir)
+                    }
+                }
+            }
+        filgerApiClient.listDownloads(settings)
+            .onSuccess { (tasks, status) ->
+                _filgerQueue.value = tasks
+                _filgerServerStatus.value = status
+            }
+    }
+
+    fun openFilgerSheet(initialTab: Int = 0, prefillUrl: String? = null) {
+        _menuSheetOpen.value = false
+        _siteShieldOpen.value = false
+        _filgerSheetInitialTab.value = initialTab
+        _filgerPrefillUrl.value = prefillUrl
+        _filgerSheetOpen.value = true
+        scanActiveTabDomMedia()
+        val settings = _filgerSettings.value
+        if (settings.isConfigured) {
+            viewModelScope.launch {
+                if (_filgerMounts.value.isEmpty()) {
+                    refreshFilgerConnectionSilently(settings)
+                } else {
+                    refreshFilgerQueue()
+                }
+            }
+        }
+    }
+
+    fun closeFilgerSheet() {
+        _filgerSheetOpen.value = false
+        _filgerPrefillUrl.value = null
+    }
+
+    fun connectFilgerWithQuickCode(rawCode: String) {
+        val decoded = FilgerQuickConnect.decode(rawCode)
+        decoded.onFailure { err ->
+            val msg = err.message ?: "Invalid Quick-Connect code"
+            _filgerConnectionError.value = msg
+            showToast(msg)
+            return
+        }
+        val payload = decoded.getOrThrow()
+        connectFilgerManual(
+            serverUrl = payload.url,
+            apiToken = payload.token,
+            preferredMount = payload.mount,
+            preferredDir = payload.dir,
+        )
+    }
+
+    fun connectFilgerManual(
+        serverUrl: String,
+        apiToken: String,
+        preferredMount: String? = null,
+        preferredDir: String? = null,
+    ) {
+        viewModelScope.launch {
+            _filgerBusy.value = true
+            _filgerConnectionError.value = null
+            filgerApiClient.testConnection(serverUrl, apiToken)
+                .onSuccess { info ->
+                    val writable = info.mounts.filter { it.isWritable }
+                    val chosenMount = when {
+                        !preferredMount.isNullOrBlank() && writable.any { it.id == preferredMount } -> preferredMount
+                        _filgerSettings.value.defaultMountId.isNotBlank() && writable.any { it.id == _filgerSettings.value.defaultMountId } -> _filgerSettings.value.defaultMountId
+                        else -> writable.firstOrNull()?.id.orEmpty()
+                    }
+                    val chosenDir = preferredDir?.trim()?.ifBlank { "/" }
+                        ?: _filgerSettings.value.defaultTargetDir.ifBlank { "/" }
+                    filgerSettingsStore.saveConnection(
+                        serverUrl = serverUrl,
+                        apiToken = apiToken,
+                        defaultMountId = chosenMount,
+                        defaultTargetDir = chosenDir,
+                        username = info.username,
+                        role = info.role,
+                    )
+                    _filgerMounts.value = info.mounts
+                    _filgerServerStatus.value = info.status
+                    showToast("Connected to Filger as ${info.username}")
+                    refreshFilgerQueue()
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Failed to connect to Filger server"
+                    _filgerConnectionError.value = msg
+                    showToast(msg)
+                }
+            _filgerBusy.value = false
+        }
+    }
+
+    fun disconnectFilger() {
+        viewModelScope.launch {
+            filgerSettingsStore.disconnect()
+            _filgerMounts.value = emptyList()
+            _filgerServerStatus.value = null
+            _filgerQueue.value = emptyList()
+            _filgerConnectionError.value = null
+            showToast("Disconnected from Filger server")
+        }
+    }
+
+    fun setFilgerDestination(mountId: String, targetDir: String) {
+        viewModelScope.launch {
+            filgerSettingsStore.setDefaultDestination(mountId, targetDir)
+        }
+    }
+
+    suspend fun listFilgerDirs(mountId: String, dirPath: String): Result<List<FilgerDirNode>> {
+        return filgerApiClient.listDirectories(_filgerSettings.value, mountId, dirPath)
+    }
+
+    fun setFilgerAutoPairSubtitles(enabled: Boolean) {
+        viewModelScope.launch { filgerSettingsStore.setAutoPairSubtitles(enabled) }
+    }
+
+    fun setFilgerIncludeCookies(enabled: Boolean) {
+        viewModelScope.launch { filgerSettingsStore.setIncludeCookies(enabled) }
+    }
+
+    fun setFilgerFilterSegments(enabled: Boolean) {
+        viewModelScope.launch { filgerSettingsStore.setFilterSegments(enabled) }
+    }
+
+    fun setFilgerShowFloatingPill(enabled: Boolean) {
+        viewModelScope.launch { filgerSettingsStore.setShowFloatingPill(enabled) }
+    }
+
+    fun setFilgerInterceptDownloads(enabled: Boolean) {
+        viewModelScope.launch { filgerSettingsStore.setInterceptDownloadsToServer(enabled) }
+    }
+
+    fun scanActiveTabDomMedia() {
+        val tab = activeTab.value ?: return
+        if (tab.isHomepage) return
+        webViewPool.getSession(tab.id)?.scanDomMedia()
+    }
+
+    fun clearActiveTabFilgerMedia() {
+        val tabId = activeTab.value?.id ?: return
+        filgerSniffer.clearTab(tabId)
+        showToast("Cleared captured media on this tab")
+    }
+
+    fun sendMediaItemToFilger(
+        item: CapturedMediaItem,
+        engineOverride: String = "auto",
+        customFilename: String = "",
+    ) {
+        val settings = _filgerSettings.value
+        val tabId = activeTab.value?.id
+        val subtitleTargets = if (item.category != FilgerMediaCategory.SUBTITLE && settings.autoPairSubtitles && tabId != null) {
+            filgerSniffer.getItemsForTab(tabId)
+                .filter { it.category == FilgerMediaCategory.SUBTITLE }
+                .take(4)
+                .map { FilgerSubtitleTarget(lang = it.lang.ifBlank { "und" }, url = it.url, ext = it.ext) }
+        } else {
+            emptyList()
+        }
+
+        val resolvedEngine = when {
+            item.category == FilgerMediaCategory.SUBTITLE -> "http"
+            engineOverride.isNotBlank() -> engineOverride
+            else -> item.engine
+        }
+
+        sendUrlToFilger(
+            url = item.url,
+            engine = resolvedEngine,
+            filename = customFilename.ifBlank { item.suggestedName },
+            headers = item.headers,
+            cookieHeader = item.cookieHeader,
+            subtitleTargets = subtitleTargets,
+        )
+    }
+
+    fun sendUrlToFilger(
+        url: String,
+        engine: String = "auto",
+        filename: String = "",
+        headers: Map<String, String> = emptyMap(),
+        cookieHeader: String = "",
+        subtitleTargets: List<FilgerSubtitleTarget> = emptyList(),
+    ) {
+        val settings = _filgerSettings.value
+        if (!settings.isConfigured) {
+            openFilgerSheet(initialTab = 2, prefillUrl = url)
+            showToast("Connect to your Filger server first")
+            return
+        }
+        viewModelScope.launch {
+            _filgerBusy.value = true
+            val effectiveHeaders = if (headers.isNotEmpty()) {
+                headers
+            } else {
+                val ref = FilgerUrlNormalizer.ensureRefererUrl(activeTab.value?.url.orEmpty())
+                if (ref.isNotBlank()) mapOf("Referer" to ref) else emptyMap()
+            }
+            filgerApiClient.sendDownload(
+                settings = settings,
+                mountId = settings.defaultMountId,
+                targetDir = settings.defaultTargetDir,
+                url = url,
+                engine = engine,
+                filename = filename,
+                headers = effectiveHeaders,
+                cookieHeader = cookieHeader,
+                includeCookies = settings.includeCookies,
+                subtitleTargets = subtitleTargets,
+            ).onSuccess { task ->
+                val subNote = if (subtitleTargets.isNotEmpty()) " (+${subtitleTargets.size} sub)" else ""
+                showToast("Server downloading: ${task.filename}$subNote")
+                refreshFilgerQueue()
+            }.onFailure { err ->
+                showToast("Filger server error: ${err.message ?: "failed"}")
+            }
+            _filgerBusy.value = false
+        }
+    }
+
+    fun refreshFilgerQueue() {
+        val settings = _filgerSettings.value
+        if (!settings.isConfigured) return
+        viewModelScope.launch {
+            _filgerQueueLoading.value = true
+            filgerApiClient.listDownloads(settings)
+                .onSuccess { (tasks, status) ->
+                    _filgerQueue.value = tasks
+                    _filgerServerStatus.value = status
+                }
+            _filgerQueueLoading.value = false
+        }
+    }
+
+    fun controlFilgerTask(taskId: String, action: String) {
+        val settings = _filgerSettings.value
+        if (!settings.isConfigured) return
+        viewModelScope.launch {
+            filgerApiClient.controlDownload(settings, taskId, action)
+                .onSuccess { refreshFilgerQueue() }
+                .onFailure { err -> showToast("Action failed: ${err.message}") }
+        }
+    }
+
+    fun openFilgerServerInTab() {
+        val url = FilgerUrlNormalizer.normalizeServerUrl(_filgerSettings.value.serverUrl)
+        if (url.isBlank()) return
+        closeFilgerSheet()
+        createNewTab(initialUrl = url, isPrivate = false, switchTo = true)
+    }
+
+    fun resolvePendingFilgerDownload(sendToServer: Boolean) {
+        val pending = _pendingFilgerDownload.value ?: return
+        _pendingFilgerDownload.value = null
+        if (sendToServer) {
+            val guessed = android.webkit.URLUtil.guessFileName(
+                pending.request.url,
+                pending.request.contentDisposition,
+                pending.request.mimeType,
+            )
+            val headers = buildMap {
+                val ref = FilgerUrlNormalizer.ensureRefererUrl(pending.pageUrl)
+                if (ref.isNotBlank()) {
+                    put("Referer", ref)
+                    val origin = FilgerUrlNormalizer.originOf(ref)
+                    if (origin.isNotBlank()) put("Origin", origin)
+                }
+                if (pending.request.userAgent.isNotBlank()) {
+                    put("User-Agent", pending.request.userAgent)
+                }
+            }
+            sendUrlToFilger(
+                url = pending.request.url,
+                engine = "auto",
+                filename = guessed,
+                headers = headers,
+                cookieHeader = pending.cookieHeader,
+            )
+        } else {
+            downloadManager.enqueueDownload(pending.request)
+            showToast("Downloading to phone: ${android.webkit.URLUtil.guessFileName(pending.request.url, pending.request.contentDisposition, pending.request.mimeType)}")
+        }
+    }
+
+    fun dismissPendingFilgerDownload() {
+        _pendingFilgerDownload.value = null
     }
 
     override fun onCleared() {

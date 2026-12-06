@@ -47,6 +47,9 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
+      - name: Run Unit Tests
+        run: gradle :app:testDebugUnitTest --stacktrace --no-daemon
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 

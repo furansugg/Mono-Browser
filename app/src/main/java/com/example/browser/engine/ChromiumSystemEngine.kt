@@ -27,6 +27,7 @@ import com.example.browser.adblock.AdBlockEngine
 import com.example.browser.adblock.ResourceType
 import com.example.browser.extensions.MonoAddonRegistry
 import com.example.browser.extensions.TocHeading
+import com.example.browser.filger.FilgerMediaSniffer
 import com.example.browser.privacy.PrivacyUrlSanitizer
 import com.example.browser.storage.BrowserPreferencesState
 import com.example.browser.storage.PermissionState
@@ -68,6 +69,9 @@ class ChromiumWebViewPool(
     private val onOpenInNewTab: (url: String, isPrivate: Boolean) -> Unit,
     private val onPageFinishedForTranslate: (tabId: String, url: String) -> Unit = { _, _ -> },
     private val onScrollDirectionChanged: (tabId: String, hideChrome: Boolean) -> Unit = { _, _ -> },
+    private val onMainPageNavigationStarted: (tabId: String, url: String) -> Unit = { _, _ -> },
+    private val onNetworkRequestObserved: (tabId: String, url: String, headers: Map<String, String>?, pageUrl: String, pageTitle: String, cookieHeader: String) -> Unit = { _, _, _, _, _, _ -> },
+    private val onDomMediaObserved: (tabId: String, url: String, category: String?, lang: String?, label: String?, pageUrl: String, pageTitle: String, userAgent: String, cookieHeader: String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
 ) {
     private val sessions = ConcurrentHashMap<String, ChromiumWebViewSession>()
     private val siteJsCache = ConcurrentHashMap<String, Boolean>()
@@ -137,6 +141,13 @@ class ChromiumWebViewPool(
                 onOpenInNewTab = { url -> onOpenInNewTab(url, isPrivate) },
                 onPageFinishedForTranslate = { url -> onPageFinishedForTranslate(tabId, url) },
                 onScrollDirectionChanged = { hide -> onScrollDirectionChanged(tabId, hide) },
+                onMainPageNavigationStarted = { url -> onMainPageNavigationStarted(tabId, url) },
+                onNetworkRequestObserved = { url, headers, pageUrl, pageTitle, cookie ->
+                    onNetworkRequestObserved(tabId, url, headers, pageUrl, pageTitle, cookie)
+                },
+                onDomMediaObserved = { url, category, lang, label, pageUrl, pageTitle, ua, cookie ->
+                    onDomMediaObserved(tabId, url, category, lang, label, pageUrl, pageTitle, ua, cookie)
+                },
             )
         }
     }
@@ -209,6 +220,9 @@ class ChromiumWebViewSession(
     private val onOpenInNewTab: (url: String) -> Unit,
     private val onPageFinishedForTranslate: (url: String) -> Unit,
     private val onScrollDirectionChanged: (Boolean) -> Unit,
+    private val onMainPageNavigationStarted: (url: String) -> Unit = {},
+    private val onNetworkRequestObserved: (url: String, headers: Map<String, String>?, pageUrl: String, pageTitle: String, cookieHeader: String) -> Unit = { _, _, _, _, _ -> },
+    private val onDomMediaObserved: (url: String, category: String?, lang: String?, label: String?, pageUrl: String, pageTitle: String, userAgent: String, cookieHeader: String) -> Unit = { _, _, _, _, _, _, _, _ -> },
 ) : EngineSession {
 
     val webView: WebView = WebView(context)
@@ -219,6 +233,12 @@ class ChromiumWebViewSession(
     private val httpsFallbackTried = ConcurrentHashMap<String, Boolean>()
     @Volatile
     private var currentMainHost: String = ""
+    @Volatile
+    private var currentMainUrl: String = ""
+    @Volatile
+    private var currentMainTitle: String = ""
+    @Volatile
+    private var currentUserAgent: String = defaultUserAgent
     @Volatile
     private var pageLoadStartMs: Long = 0L
     private val pageRequestCounter = AtomicInteger(0)
@@ -305,13 +325,17 @@ class ChromiumWebViewSession(
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                 if (!url.isNullOrBlank()) {
+                    val cookie = runCatching { activeCookieManager().getCookie(url).orEmpty() }.getOrDefault("")
                     onDownloadRequested(
                         EngineDownloadRequest(
                             url = url,
-                            userAgent = userAgent ?: defaultUserAgent,
+                            userAgent = userAgent ?: currentUserAgent,
                             contentDisposition = contentDisposition,
                             mimeType = mimetype,
                             contentLength = contentLength,
+                            pageUrl = currentMainUrl,
+                            pageTitle = currentMainTitle,
+                            cookieHeader = cookie,
                         )
                     )
                 }
@@ -400,7 +424,12 @@ class ChromiumWebViewSession(
                 @SuppressLint("SetJavaScriptEnabled")
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val safeUrl = url.orEmpty()
+                    val previousUrl = currentMainUrl
+                    currentMainUrl = safeUrl
                     currentMainHost = BrowserUrlUtils.extractHost(safeUrl)
+                    if (safeUrl.isNotBlank() && safeUrl.substringBefore('#') != previousUrl.substringBefore('#')) {
+                        onMainPageNavigationStarted(safeUrl)
+                    }
                     pageLoadStartMs = System.currentTimeMillis()
                     pageRequestCounter.set(1)
                     adBlockEngine.resetTabStats(tabId)
@@ -431,8 +460,10 @@ class ChromiumWebViewSession(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     val safeUrl = url.orEmpty()
+                    currentMainUrl = safeUrl
                     currentMainHost = BrowserUrlUtils.extractHost(safeUrl)
                     val title = view?.title?.takeIf { it.isNotBlank() } ?: BrowserUrlUtils.formatDisplayUrl(safeUrl)
+                    currentMainTitle = title
                     val prefs = getPrefs()
                     val elapsedMs = if (pageLoadStartMs > 0L) (System.currentTimeMillis() - pageLoadStartMs).coerceAtLeast(1L) else 0L
                     val reqCount = pageRequestCounter.get()
@@ -476,6 +507,7 @@ class ChromiumWebViewSession(
                     if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
                         onPageCommitted(safeUrl, title)
                         onPageFinishedForTranslate(safeUrl)
+                        scanDomMedia()
                     }
                     if ((view?.scrollY ?: 0) <= 16) {
                         onScrollDirectionChanged(false)
@@ -512,7 +544,11 @@ class ChromiumWebViewSession(
                     val req = request ?: return null
                     val reqUrl = req.url?.toString() ?: return null
                     pageRequestCounter.incrementAndGet()
-                    if (req.isForMainFrame) return null
+                    if (req.isForMainFrame) {
+                        val cookie = runCatching { activeCookieManager().getCookie(reqUrl).orEmpty() }.getOrDefault("")
+                        onNetworkRequestObserved(reqUrl, req.requestHeaders, currentMainUrl.ifBlank { reqUrl }, currentMainTitle, cookie)
+                        return null
+                    }
                     val prefs = getPrefs()
                     val resourceType = inferResourceType(reqUrl, req.requestHeaders)
                     val decision = adBlockEngine.shouldBlockRequest(
@@ -530,6 +566,8 @@ class ChromiumWebViewSession(
                             ByteArrayInputStream(ByteArray(0))
                         )
                     }
+                    val cookie = runCatching { activeCookieManager().getCookie(reqUrl).orEmpty() }.getOrDefault("")
+                    onNetworkRequestObserved(reqUrl, req.requestHeaders, currentMainUrl, currentMainTitle, cookie)
                     return null
                 }
             }
@@ -548,6 +586,7 @@ class ChromiumWebViewSession(
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     if (!title.isNullOrBlank()) {
+                        currentMainTitle = title
                         onStateUpdate { it.copy(title = title) }
                     }
                 }
@@ -804,11 +843,48 @@ class ChromiumWebViewSession(
         webView.evaluateJavascript(script, onResult)
     }
 
+    fun scanDomMedia() {
+        webView.post {
+            val pageUrl = currentMainUrl
+            val pageTitle = currentMainTitle
+            val ua = currentUserAgent
+            if (!pageUrl.startsWith("http://", ignoreCase = true) && !pageUrl.startsWith("https://", ignoreCase = true)) {
+                return@post
+            }
+            if (!webView.settings.javaScriptEnabled) return@post
+            webView.evaluateJavascript(FilgerMediaSniffer.DOM_MEDIA_SCAN_SCRIPT) { raw ->
+                if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
+                runCatching {
+                    val unquoted = JSONObject("{\"v\":$raw}").getString("v")
+                    val arr = JSONArray(unquoted)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val itemUrl = obj.optString("url", "")
+                        if (itemUrl.isBlank()) continue
+                        val cookie = runCatching { activeCookieManager().getCookie(itemUrl).orEmpty() }.getOrDefault("")
+                        onDomMediaObserved(
+                            itemUrl,
+                            obj.optString("category", ""),
+                            obj.optString("lang", ""),
+                            obj.optString("label", ""),
+                            pageUrl,
+                            pageTitle,
+                            ua,
+                            cookie,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun applySettings(prefs: BrowserPreferencesState) {
         val host = currentMainHost.ifBlank { BrowserUrlUtils.extractHost(webView.url.orEmpty()) }
         webView.settings.javaScriptEnabled = pool.isJavaScriptAllowedForHost(host)
-        webView.settings.userAgentString = if (desktopMode) desktopUserAgent else defaultUserAgent
+        val activeUa = if (desktopMode) desktopUserAgent else defaultUserAgent
+        currentUserAgent = activeUa
+        webView.settings.userAgentString = activeUa
         applyClientHintsMetadata(desktopMode)
         webView.settings.mediaPlaybackRequiresUserGesture =
             "plugin_autoplay_blocker" in prefs.enabledPluginIds || true
