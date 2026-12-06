@@ -80,6 +80,59 @@ data class FilgerSubtitleTarget(
     val ext: String = "",
 )
 
+data class FilgerQualityVariant(
+    val id: String,
+    val label: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Double = 0.0,
+    val bitrateBps: Long = 0L,
+    val codec: String = "",
+    val audioCodec: String = "",
+    val sizeBytes: Long = 0L,
+    val url: String = "",
+)
+
+data class FilgerProbeSubtitle(
+    val lang: String,
+    val label: String,
+    val formats: List<String> = emptyList(),
+    val auto: Boolean = false,
+    val url: String = "",
+)
+
+data class FilgerProbeResult(
+    val url: String,
+    val kind: String,
+    val engine: String,
+    val engineReady: Boolean,
+    val engineHint: String = "",
+    val title: String = "",
+    val filename: String = "",
+    val totalBytes: Long = 0L,
+    val durationSec: Double = 0.0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Double = 0.0,
+    val bitrateBps: Long = 0L,
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+    val extractor: String = "",
+    val qualities: List<FilgerQualityVariant> = emptyList(),
+    val subtitles: List<FilgerProbeSubtitle> = emptyList(),
+)
+
+data class FilgerProbeState(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val cookieHeader: String = "",
+    val loading: Boolean = true,
+    val error: String? = null,
+    val result: FilgerProbeResult? = null,
+    val selectedQualityId: String = "best",
+    val includeSubtitles: Boolean = true,
+)
+
 data class FilgerDownloadTask(
     val id: String,
     val mountId: String,
@@ -119,6 +172,16 @@ data class CapturedMediaItem(
     val cookieHeader: String = "",
     val source: String = "network",
     val capturedAt: Long = System.currentTimeMillis(),
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Double = 0.0,
+    val bitrateBps: Long = 0L,
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+    val durationSec: Int = 0,
+    val estSizeBytes: Long = 0L,
+    val variants: List<FilgerQualityVariant> = emptyList(),
+    val manifestParsed: Boolean = false,
 )
 
 data class PendingFilgerDownloadChoice(
@@ -293,4 +356,37 @@ fun formatFilgerEta(etaSec: Long): String {
         m > 0 -> "${m}m ${s}s"
         else -> "${s}s"
     }
+}
+
+fun formatFilgerBitrate(bps: Long): String {
+    if (bps <= 0L) return ""
+    return if (bps >= 1_000_000L) {
+        String.format(Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+    } else {
+        "${bps / 1000L} kbps"
+    }
+}
+
+fun formatFilgerDuration(totalSeconds: Int): String {
+    if (totalSeconds <= 0) return ""
+    val h = totalSeconds / 3600
+    val m = (totalSeconds % 3600) / 60
+    val s = totalSeconds % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+fun shortFilgerQualityLabel(id: String): String = when (id.lowercase(Locale.ROOT)) {
+    "2160p", "4k" -> "4K"
+    "1440p" -> "1440p"
+    "1080p" -> "1080p"
+    "720p" -> "720p"
+    "480p" -> "480p"
+    "360p" -> "360p"
+    "audio-mp3" -> "MP3"
+    "audio-m4a" -> "M4A"
+    else -> "Best"
 }

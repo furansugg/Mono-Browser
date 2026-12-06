@@ -28,6 +28,8 @@ import com.example.browser.filger.FilgerDownloadTask
 import com.example.browser.filger.FilgerMediaCategory
 import com.example.browser.filger.FilgerMediaSniffer
 import com.example.browser.filger.FilgerMount
+import com.example.browser.filger.FilgerProbeState
+import com.example.browser.filger.FilgerQualityVariant
 import com.example.browser.filger.FilgerQuickConnect
 import com.example.browser.filger.FilgerServerStatus
 import com.example.browser.filger.FilgerSettings
@@ -163,6 +165,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingFilgerDownload = MutableStateFlow<PendingFilgerDownloadChoice?>(null)
     val pendingFilgerDownload: StateFlow<PendingFilgerDownloadChoice?> = _pendingFilgerDownload.asStateFlow()
+
+    private val _filgerProbeState = MutableStateFlow<FilgerProbeState?>(null)
+    val filgerProbeState: StateFlow<FilgerProbeState?> = _filgerProbeState.asStateFlow()
+
+    private val manifestEnrichInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val _prefs = MutableStateFlow(BrowserPreferencesState())
     val prefs: StateFlow<BrowserPreferencesState> = _prefs.asStateFlow()
@@ -459,7 +466,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             filgerSniffer.clearTab(tabId)
         },
         onNetworkRequestObserved = { tabId, url, headers, pageUrl, pageTitle, cookie ->
-            filgerSniffer.observeNetworkRequest(
+            val captured = filgerSniffer.observeNetworkRequest(
                 tabId = tabId,
                 requestUrl = url,
                 requestHeaders = headers,
@@ -467,6 +474,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 pageTitle = pageTitle,
                 cookieHeader = cookie,
             )
+            if (captured != null && captured.category == FilgerMediaCategory.STREAM && !captured.manifestParsed) {
+                enrichStreamManifestInBackground(tabId, captured)
+            }
         },
         onDomMediaObserved = { tabId, url, category, lang, label, pageUrl, pageTitle, ua, cookie ->
             filgerSniffer.observeDomDiscovered(
@@ -2346,6 +2356,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _filgerPrefillUrl.value = prefillUrl
         _filgerSheetOpen.value = true
         scanActiveTabDomMedia()
+        activeTab.value?.id?.let { tid ->
+            filgerSniffer.getItemsForTab(tid)
+                .filter { it.category == FilgerMediaCategory.STREAM && !it.manifestParsed }
+                .take(4)
+                .forEach { enrichStreamManifestInBackground(tid, it) }
+        }
         val settings = _filgerSettings.value
         if (settings.isConfigured) {
             viewModelScope.launch {
@@ -2361,6 +2377,134 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeFilgerSheet() {
         _filgerSheetOpen.value = false
         _filgerPrefillUrl.value = null
+        _filgerProbeState.value = null
+    }
+
+    private fun enrichStreamManifestInBackground(tabId: String, item: CapturedMediaItem) {
+        if (!manifestEnrichInFlight.add(item.key)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = filgerApiClient.fetchManifestText(
+                    url = item.url,
+                    headers = item.headers,
+                    cookieHeader = item.cookieHeader,
+                )
+                res.onSuccess { (finalUrl, text) ->
+                    val isHls = item.format == "HLS" || text.contains("#EXTM3U")
+                    val (variants, parsedDur) = if (isHls) {
+                        FilgerMediaSniffer.parseHlsPlaylistMetadata(text, finalUrl)
+                    } else {
+                        FilgerMediaSniffer.parseDashManifestMetadata(text)
+                    }
+                    var durationSec = parsedDur
+                    if (isHls && durationSec <= 0 && variants.isNotEmpty() && variants[0].url.isNotBlank()) {
+                        filgerApiClient.fetchManifestText(
+                            url = variants[0].url,
+                            headers = item.headers,
+                            cookieHeader = item.cookieHeader,
+                        ).onSuccess { (subUrl, subText) ->
+                            val (_, subDur) = FilgerMediaSniffer.parseHlsPlaylistMetadata(subText, subUrl)
+                            if (subDur > 0) durationSec = subDur
+                        }
+                    }
+                    filgerSniffer.applyManifestMetadata(tabId, item.id, variants, durationSec)
+                }
+            } finally {
+                manifestEnrichInFlight.remove(item.key)
+            }
+        }
+    }
+
+    fun probeUrlWithFilgerServer(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        cookieHeader: String = "",
+    ) {
+        val settings = _filgerSettings.value
+        if (!settings.isConfigured) {
+            showToast("Connect to your Filger server first")
+            return
+        }
+        val effectiveHeaders = if (headers.isNotEmpty()) {
+            headers
+        } else {
+            val ref = FilgerUrlNormalizer.ensureRefererUrl(activeTab.value?.url.orEmpty())
+            if (ref.isNotBlank()) mapOf("Referer" to ref) else emptyMap()
+        }
+        _filgerProbeState.value = FilgerProbeState(
+            url = url,
+            headers = effectiveHeaders,
+            cookieHeader = cookieHeader,
+            loading = true,
+        )
+        viewModelScope.launch {
+            filgerApiClient.probeUrl(
+                settings = settings,
+                url = url,
+                headers = effectiveHeaders,
+                cookieHeader = cookieHeader,
+                includeCookies = settings.includeCookies,
+            ).onSuccess { res ->
+                val preferred = res.qualities.firstOrNull { it.id == "1080p" }?.id
+                    ?: res.qualities.firstOrNull()?.id
+                    ?: "best"
+                _filgerProbeState.value = FilgerProbeState(
+                    url = url,
+                    headers = effectiveHeaders,
+                    cookieHeader = cookieHeader,
+                    loading = false,
+                    result = res,
+                    selectedQualityId = preferred,
+                    includeSubtitles = res.subtitles.isNotEmpty(),
+                )
+            }.onFailure { err ->
+                _filgerProbeState.value = FilgerProbeState(
+                    url = url,
+                    headers = effectiveHeaders,
+                    cookieHeader = cookieHeader,
+                    loading = false,
+                    error = err.message ?: "Server probe failed",
+                )
+            }
+        }
+    }
+
+    fun selectFilgerProbeQuality(qualityId: String) {
+        _filgerProbeState.update { it?.copy(selectedQualityId = qualityId) }
+    }
+
+    fun toggleFilgerProbeSubtitles(enabled: Boolean) {
+        _filgerProbeState.update { it?.copy(includeSubtitles = enabled) }
+    }
+
+    fun dismissFilgerProbe() {
+        _filgerProbeState.value = null
+    }
+
+    fun sendFilgerProbeToServer() {
+        val state = _filgerProbeState.value ?: return
+        val res = state.result ?: return
+        val chosen = res.qualities.firstOrNull { it.id == state.selectedQualityId } ?: res.qualities.firstOrNull()
+        val chosenId = chosen?.id ?: "best"
+        val isAudio = chosenId == "audio-m4a" || chosenId == "audio-mp3"
+        val targetUrl = chosen?.url?.takeIf { it.isNotBlank() } ?: state.url
+        val subLangs = if (state.includeSubtitles && !isAudio && res.subtitles.isNotEmpty()) {
+            res.subtitles.take(2).joinToString(",") { it.lang }
+        } else {
+            ""
+        }
+        sendUrlToFilger(
+            url = targetUrl,
+            engine = if (!chosen?.url.isNullOrBlank()) "auto" else res.engine.ifBlank { "auto" },
+            filename = res.filename,
+            quality = if (!chosen?.url.isNullOrBlank()) "" else chosenId,
+            audioOnly = isAudio,
+            subtitleLangs = subLangs,
+            subtitleAuto = res.subtitles.any { it.auto },
+            headers = state.headers,
+            cookieHeader = state.cookieHeader,
+        )
+        _filgerProbeState.value = null
     }
 
     fun connectFilgerWithQuickCode(rawCode: String) {
@@ -2478,6 +2622,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         item: CapturedMediaItem,
         engineOverride: String = "auto",
         customFilename: String = "",
+        selectedVariant: FilgerQualityVariant? = null,
     ) {
         val settings = _filgerSettings.value
         val tabId = activeTab.value?.id
@@ -2496,10 +2641,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else -> item.engine
         }
 
+        val targetUrl = selectedVariant?.url?.takeIf { it.isNotBlank() } ?: item.url
+        val qualityPreset = if (selectedVariant != null && selectedVariant.url.isBlank()) selectedVariant.id else ""
+
         sendUrlToFilger(
-            url = item.url,
+            url = targetUrl,
             engine = resolvedEngine,
             filename = customFilename.ifBlank { item.suggestedName },
+            quality = qualityPreset,
             headers = item.headers,
             cookieHeader = item.cookieHeader,
             subtitleTargets = subtitleTargets,
@@ -2510,6 +2659,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         url: String,
         engine: String = "auto",
         filename: String = "",
+        quality: String = "",
+        audioOnly: Boolean = false,
+        subtitleLangs: String = "",
+        subtitleAuto: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         cookieHeader: String = "",
         subtitleTargets: List<FilgerSubtitleTarget> = emptyList(),
@@ -2535,6 +2688,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 url = url,
                 engine = engine,
                 filename = filename,
+                quality = quality,
+                audioOnly = audioOnly,
+                subtitleLangs = subtitleLangs,
+                subtitleAuto = subtitleAuto,
                 headers = effectiveHeaders,
                 cookieHeader = cookieHeader,
                 includeCookies = settings.includeCookies,

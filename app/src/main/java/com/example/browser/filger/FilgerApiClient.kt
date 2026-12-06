@@ -109,6 +109,10 @@ class FilgerApiClient(
         url: String,
         engine: String = "auto",
         filename: String = "",
+        quality: String = "",
+        audioOnly: Boolean = false,
+        subtitleLangs: String = "",
+        subtitleAuto: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         cookieHeader: String = "",
         includeCookies: Boolean = settings.includeCookies,
@@ -142,6 +146,10 @@ class FilgerApiClient(
                 put("url", url.trim())
                 put("engine", engine.ifBlank { "auto" })
                 if (filename.isNotBlank()) put("filename", filename.trim())
+                if (quality.isNotBlank()) put("quality", quality.trim())
+                if (audioOnly) put("audioOnly", true)
+                if (subtitleLangs.isNotBlank()) put("subtitleLangs", subtitleLangs.trim())
+                if (subtitleAuto) put("subtitleAuto", true)
                 if (headersObj.length() > 0) put("headers", headersObj)
                 if (subtitleTargets.isNotEmpty()) {
                     val subsArr = JSONArray()
@@ -168,6 +176,66 @@ class FilgerApiClient(
                 ?: respJson.optJSONArray("downloads")?.optJSONObject(0)
                 ?: throw IOException("Filger server accepted request but returned no task payload")
             parseTask(taskObj)
+        }
+    }
+
+    suspend fun probeUrl(
+        settings: FilgerSettings,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        cookieHeader: String = "",
+        includeCookies: Boolean = settings.includeCookies,
+    ): Result<FilgerProbeResult> = withContext(Dispatchers.IO) {
+        if (!settings.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Connect to your Filger server first"))
+        }
+        val base = FilgerUrlNormalizer.normalizeServerUrl(settings.serverUrl)
+        runCatching {
+            val headersObj = JSONObject()
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank() && !k.equals("Cookie", ignoreCase = true)) {
+                    headersObj.put(k, v)
+                }
+            }
+            if (includeCookies && cookieHeader.isNotBlank()) {
+                headersObj.put("Cookie", cookieHeader.trim())
+            }
+            val bodyJson = JSONObject().apply {
+                put("url", url.trim())
+                if (headersObj.length() > 0) put("headers", headersObj)
+            }
+            val respJson = postJson(base, settings.apiToken, "/api/v1/downloads/probe", bodyJson)
+            val probeObj = respJson.optJSONObject("probe")
+                ?: throw IOException("Filger server probe returned empty metadata")
+            parseProbeResult(probeObj)
+        }
+    }
+
+    /** Lightweight text fetch of HLS (.m3u8) / DASH (.mpd) manifests (capped at 512 KB, never fetches video chunks). */
+    suspend fun fetchManifestText(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        cookieHeader: String = "",
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBuilder = Request.Builder().url(url).get()
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank() && !k.equals("Cookie", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            if (cookieHeader.isNotBlank()) {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+            val shortClient = httpClient.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(6, TimeUnit.SECONDS)
+                .build()
+            shortClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val text = resp.peekBody(512L * 1024L).string()
+                resp.request.url.toString() to text
+            }
         }
     }
 
@@ -323,6 +391,77 @@ class FilgerApiClient(
                 resumable = obj.optBoolean("resumable", false),
                 error = obj.optString("error", ""),
                 createdAt = obj.optString("createdAt", ""),
+            )
+        }
+
+        internal fun parseProbeResult(obj: JSONObject): FilgerProbeResult {
+            val qArr = obj.optJSONArray("qualities")
+            val qualities = buildList {
+                if (qArr != null) {
+                    for (i in 0 until qArr.length()) {
+                        val q = qArr.optJSONObject(i) ?: continue
+                        add(
+                            FilgerQualityVariant(
+                                id = q.optString("id", "best"),
+                                label = q.optString("label", q.optString("id", "Best")),
+                                width = q.optInt("width", 0),
+                                height = q.optInt("height", 0),
+                                fps = q.optDouble("fps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                                bitrateBps = q.optLong("bitrateBps", 0L),
+                                codec = q.optString("codec", ""),
+                                audioCodec = q.optString("audioCodec", ""),
+                                sizeBytes = q.optLong("sizeBytes", 0L),
+                                url = q.optString("url", ""),
+                            )
+                        )
+                    }
+                }
+            }
+            val sArr = obj.optJSONArray("subtitles")
+            val subs = buildList {
+                if (sArr != null) {
+                    for (i in 0 until sArr.length()) {
+                        val s = sArr.optJSONObject(i) ?: continue
+                        val fmtsArr = s.optJSONArray("formats")
+                        val fmts = buildList {
+                            if (fmtsArr != null) {
+                                for (j in 0 until fmtsArr.length()) {
+                                    val f = fmtsArr.optString(j, "")
+                                    if (f.isNotBlank()) add(f)
+                                }
+                            }
+                        }
+                        add(
+                            FilgerProbeSubtitle(
+                                lang = s.optString("lang", "und"),
+                                label = s.optString("label", ""),
+                                formats = fmts,
+                                auto = s.optBoolean("auto", false),
+                                url = s.optString("url", ""),
+                            )
+                        )
+                    }
+                }
+            }
+            return FilgerProbeResult(
+                url = obj.optString("url", ""),
+                kind = obj.optString("kind", "direct"),
+                engine = obj.optString("engine", "auto"),
+                engineReady = obj.optBoolean("engineReady", true),
+                engineHint = obj.optString("engineHint", ""),
+                title = obj.optString("title", ""),
+                filename = obj.optString("filename", ""),
+                totalBytes = obj.optLong("totalBytes", 0L),
+                durationSec = obj.optDouble("durationSec", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                width = obj.optInt("width", 0),
+                height = obj.optInt("height", 0),
+                fps = obj.optDouble("fps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                bitrateBps = obj.optLong("bitrateBps", 0L),
+                videoCodec = obj.optString("videoCodec", ""),
+                audioCodec = obj.optString("audioCodec", ""),
+                extractor = obj.optString("extractor", ""),
+                qualities = qualities,
+                subtitles = subs,
             )
         }
     }

@@ -139,4 +139,70 @@ class FilgerClientTest {
         assertTrue(task.isActive)
         assertEquals(50, task.progress)
     }
+
+    @Test
+    fun `hls dash manifest parser and server probe parser extract quality variants`() {
+        val hlsManifest = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4800000,RESOLUTION=1920x1080,FRAME-RATE=60.0,CODECS="avc1.64002a,mp4a.40.2"
+            1080p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,FRAME-RATE=30.0,CODECS="avc1.64001f,mp4a.40.2"
+            720p/index.m3u8
+        """.trimIndent()
+        val (hlsVars, _) = FilgerMediaSniffer.parseHlsPlaylistMetadata(hlsManifest, "https://cdn.example.com/vod/master.m3u8")
+        assertEquals(2, hlsVars.size)
+        assertEquals(1080, hlsVars[0].height)
+        assertEquals("H.264", hlsVars[0].codec)
+        assertEquals("AAC", hlsVars[0].audioCodec)
+        assertEquals("https://cdn.example.com/vod/1080p/index.m3u8", hlsVars[0].url)
+
+        val dashManifest = """
+            <MPD mediaPresentationDuration="PT10M0S">
+              <Period><AdaptationSet contentType="video">
+                <Representation width="3840" height="2160" bandwidth="14200000" frameRate="60" codecs="vp09.00.51"/>
+                <Representation width="1920" height="1080" bandwidth="4600000" frameRate="60000/1001" codecs="avc1.64002a"/>
+              </AdaptationSet></Period>
+            </MPD>
+        """.trimIndent()
+        val (dashVars, dur) = FilgerMediaSniffer.parseDashManifestMetadata(dashManifest)
+        assertEquals(600, dur)
+        assertEquals(2, dashVars.size)
+        assertEquals(2160, dashVars[0].height)
+        assertEquals("VP9", dashVars[0].codec)
+        assertTrue(dashVars[0].sizeBytes > 0L)
+
+        val probeJson = JSONObject(
+            """
+            {
+              "url": "https://youtube.com/watch?v=abc",
+              "kind": "media",
+              "engine": "ytdlp",
+              "engineReady": true,
+              "title": "Frieren Live",
+              "filename": "Frieren Live.mp4",
+              "durationSec": 868,
+              "width": 3840,
+              "height": 2160,
+              "fps": 60,
+              "videoCodec": "VP9",
+              "audioCodec": "Opus",
+              "extractor": "Youtube",
+              "qualities": [
+                {"id":"2160p","label":"4K 2160p · 60fps","width":3840,"height":2160,"fps":60,"bitrateBps":14200000,"codec":"VP9","audioCodec":"Opus","sizeBytes":640000000},
+                {"id":"1080p","label":"1080p Full HD · 60fps","width":1920,"height":1080,"fps":60,"bitrateBps":4600000,"codec":"H.264","audioCodec":"AAC","sizeBytes":285000000}
+              ],
+              "subtitles": [
+                {"lang":"id","label":"Indonesian","formats":["ass","vtt"],"auto":false}
+              ]
+            }
+            """.trimIndent()
+        )
+        val probe = FilgerApiClient.parseProbeResult(probeJson)
+        assertEquals("Frieren Live", probe.title)
+        assertEquals(2, probe.qualities.size)
+        assertEquals("2160p", probe.qualities[0].id)
+        assertEquals(285000000L, probe.qualities[1].sizeBytes)
+        assertEquals(1, probe.subtitles.size)
+        assertEquals("id", probe.subtitles[0].lang)
+    }
 }

@@ -173,6 +173,7 @@ fun MonoBrowserRoot(
     val filgerBusy by viewModel.filgerBusy.collectAsStateWithLifecycle()
     val filgerConnectionError by viewModel.filgerConnectionError.collectAsStateWithLifecycle()
     val pendingFilgerDownload by viewModel.pendingFilgerDownload.collectAsStateWithLifecycle()
+    val filgerProbeState by viewModel.filgerProbeState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage) {
@@ -213,6 +214,9 @@ fun MonoBrowserRoot(
     }
     val filgerTabSubCount = remember(filgerTabItems) {
         filgerTabItems.count { it.category == FilgerMediaCategory.SUBTITLE }
+    }
+    val filgerTopQualityLabel = remember(filgerTabItems) {
+        FilgerMediaSniffer.bestDetectedQualityBadge(filgerTabItems)
     }
     val filgerActiveQueueCount = remember(filgerQueue) {
         filgerQueue.count { it.isActive }
@@ -501,6 +505,7 @@ fun MonoBrowserRoot(
                                                 mediaCount = filgerTabMediaCount,
                                                 subtitleCount = filgerTabSubCount,
                                                 activeQueueCount = filgerActiveQueueCount,
+                                                topQualityLabel = filgerTopQualityLabel,
                                                 isYtdlpFriendly = filgerIsYtdlpPage,
                                                 isConnected = filgerSettings.isConfigured,
                                                 onClick = { viewModel.openFilgerSheet(initialTab = 0) },
@@ -1044,6 +1049,7 @@ fun MonoBrowserRoot(
                 serverStatus = filgerServerStatus,
                 capturedItems = filgerTabItems,
                 serverQueue = filgerQueue,
+                probeState = filgerProbeState,
                 queueLoading = filgerQueueLoading,
                 busy = filgerBusy,
                 connectionError = filgerConnectionError,
@@ -1053,8 +1059,17 @@ fun MonoBrowserRoot(
                 onDisconnect = { viewModel.disconnectFilger() },
                 onSelectDestination = { mountId, dir -> viewModel.setFilgerDestination(mountId, dir) },
                 onListDirs = { mountId, dir -> viewModel.listFilgerDirs(mountId, dir) },
-                onSendMediaItem = { item, engine, fn -> viewModel.sendMediaItemToFilger(item, engine, fn) },
-                onSendUrl = { url, engine, fn -> viewModel.sendUrlToFilger(url, engine, fn) },
+                onSendMediaItem = { item, engine, fn, chosenVar ->
+                    viewModel.sendMediaItemToFilger(item, engine, fn, chosenVar)
+                },
+                onSendUrl = { url, engine, fn, quality, audioOnly ->
+                    viewModel.sendUrlToFilger(url, engine, fn, quality = quality, audioOnly = audioOnly)
+                },
+                onProbeUrl = { url, hdrs, ck -> viewModel.probeUrlWithFilgerServer(url, hdrs, ck) },
+                onSelectProbeQuality = { viewModel.selectFilgerProbeQuality(it) },
+                onToggleProbeSubtitles = { viewModel.toggleFilgerProbeSubtitles(it) },
+                onDismissProbe = { viewModel.dismissFilgerProbe() },
+                onSendProbe = { viewModel.sendFilgerProbeToServer() },
                 onScanDom = { viewModel.scanActiveTabDomMedia() },
                 onClearCaptured = { viewModel.clearActiveTabFilgerMedia() },
                 onRefreshQueue = { viewModel.refreshFilgerQueue() },

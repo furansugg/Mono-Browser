@@ -29,18 +29,18 @@ class FilgerMediaSniffer(
         pageUrl: String,
         pageTitle: String,
         cookieHeader: String = "",
-    ) {
+    ): CapturedMediaItem? {
         val settings = getSettings()
         if (isFilgerOwnUrl(requestUrl, settings.serverUrl) || isFilgerOwnUrl(pageUrl, settings.serverUrl)) {
-            return
+            return null
         }
         val classified = classifyMediaUrl(
             url = requestUrl,
             filterSegments = settings.filterSegments,
-        ) ?: return
+        ) ?: return null
 
         val safeHeaders = extractSafeHeaders(requestHeaders, pageUrl)
-        addItem(
+        return addItem(
             tabId = tabId,
             item = classified.copy(
                 suggestedName = suggestFilename(
@@ -156,26 +156,74 @@ class FilgerMediaSniffer(
         )
     }
 
-    private fun addItem(tabId: String, item: CapturedMediaItem) {
+    private fun addItem(tabId: String, item: CapturedMediaItem): CapturedMediaItem {
         val bucket = tabBuckets.computeIfAbsent(tabId) { mutableListOf() }
         synchronized(bucket) {
             val idx = bucket.indexOfFirst { it.key == item.key }
+            val resultItem: CapturedMediaItem
             if (idx >= 0) {
                 val prev = bucket[idx]
                 val mergedHeaders = prev.headers.toMutableMap().apply { putAll(item.headers) }
-                bucket[idx] = prev.copy(
+                resultItem = prev.copy(
                     headers = mergedHeaders,
                     cookieHeader = item.cookieHeader.ifBlank { prev.cookieHeader },
-                    quality = item.quality.ifBlank { prev.quality },
+                    quality = prev.quality.ifBlank { item.quality },
                     lang = item.lang.ifBlank { prev.lang },
                     capturedAt = item.capturedAt,
                 )
+                bucket[idx] = resultItem
             } else {
+                resultItem = item
                 bucket.add(0, item)
                 if (bucket.size > MAX_ITEMS_PER_TAB) {
                     bucket.subList(MAX_ITEMS_PER_TAB, bucket.size).clear()
                 }
             }
+            val snapshot = bucket.toList()
+            _mediaByTab.update { current -> current + (tabId to snapshot) }
+            return resultItem
+        }
+    }
+
+    fun applyManifestMetadata(
+        tabId: String,
+        itemId: String,
+        variants: List<FilgerQualityVariant>,
+        durationSec: Int,
+    ) {
+        val bucket = tabBuckets[tabId] ?: return
+        synchronized(bucket) {
+            val idx = bucket.indexOfFirst { it.id == itemId }
+            if (idx < 0) return
+            val cur = bucket[idx]
+            val withSizes = variants.map { v ->
+                val est = if (v.sizeBytes > 0L) {
+                    v.sizeBytes
+                } else if (durationSec > 0 && v.bitrateBps > 0L) {
+                    ((durationSec.toLong() * v.bitrateBps) / 8L)
+                } else {
+                    0L
+                }
+                v.copy(sizeBytes = est)
+            }
+            val top = withSizes.firstOrNull()
+            val qualityBadge = when {
+                top != null && top.height > 0 -> formatQualityBadge(top.height, top.fps)
+                else -> cur.quality
+            }
+            bucket[idx] = cur.copy(
+                manifestParsed = true,
+                variants = withSizes,
+                durationSec = if (durationSec > 0) durationSec else cur.durationSec,
+                width = top?.width?.takeIf { it > 0 } ?: cur.width,
+                height = top?.height?.takeIf { it > 0 } ?: cur.height,
+                fps = top?.fps?.takeIf { it > 0.0 } ?: cur.fps,
+                bitrateBps = top?.bitrateBps?.takeIf { it > 0L } ?: cur.bitrateBps,
+                videoCodec = top?.codec?.ifBlank { cur.videoCodec } ?: cur.videoCodec,
+                audioCodec = top?.audioCodec?.ifBlank { cur.audioCodec } ?: cur.audioCodec,
+                estSizeBytes = top?.sizeBytes?.takeIf { it > 0L } ?: cur.estSizeBytes,
+                quality = qualityBadge,
+            )
             val snapshot = bucket.toList()
             _mediaByTab.update { current -> current + (tabId to snapshot) }
         }
@@ -502,6 +550,200 @@ class FilgerMediaSniffer(
                 .ifBlank { "video" }
 
             return "$sanitized.$cleanExt"
+        }
+
+        private val HLS_ATTR_RE = Regex("""([A-Z0-9-]+)=("([^"]*)"|([^,]*))""")
+        private val DASH_REP_RE = Regex("""<Representation\b([^>]+)>""", RegexOption.IGNORE_CASE)
+
+        fun friendlyCodecName(raw: String): String {
+            val s = raw.trim().lowercase(Locale.ROOT)
+            if (s.isEmpty() || s == "none") return ""
+            return when {
+                s.startsWith("avc1") || s.startsWith("h264") || s.contains("avc") -> "H.264"
+                s.startsWith("hev1") || s.startsWith("hvc1") || s.startsWith("hevc") || s.contains("h265") -> "HEVC"
+                s.startsWith("vp09") || s.startsWith("vp9") -> "VP9"
+                s.startsWith("vp08") || s.startsWith("vp8") -> "VP8"
+                s.startsWith("av01") || s.startsWith("av1") -> "AV1"
+                s.startsWith("mp4a") || s.startsWith("aac") -> "AAC"
+                s.startsWith("opus") -> "Opus"
+                s.startsWith("vorbis") -> "Vorbis"
+                s.startsWith("mp3") -> "MP3"
+                s.startsWith("ac-3") || s.startsWith("ec-3") || s.startsWith("ac3") -> "AC3"
+                else -> s.substringBefore('.').uppercase(Locale.ROOT)
+            }
+        }
+
+        fun parseCodecPair(codecsAttr: String): Pair<String, String> {
+            var video = ""
+            var audio = ""
+            for (part in codecsAttr.split(',')) {
+                val name = friendlyCodecName(part)
+                when (name) {
+                    "H.264", "HEVC", "VP9", "VP8", "AV1" -> if (video.isEmpty()) video = name
+                    "AAC", "Opus", "Vorbis", "MP3", "AC3" -> if (audio.isEmpty()) audio = name
+                }
+            }
+            return video to audio
+        }
+
+        fun parseFrameRate(raw: String): Double {
+            val s = raw.trim()
+            if (s.isEmpty()) return 0.0
+            if (s.contains('/')) {
+                val parts = s.split('/')
+                val a = parts.getOrNull(0)?.toDoubleOrNull() ?: return 0.0
+                val b = parts.getOrNull(1)?.toDoubleOrNull() ?: return 0.0
+                if (b <= 0.0) return 0.0
+                val v = a / b
+                return if (v in 1.0..240.0) v else 0.0
+            }
+            val v = s.toDoubleOrNull() ?: return 0.0
+            return if (v in 1.0..240.0) v else 0.0
+        }
+
+        fun parseIsoDurationSec(iso: String): Int {
+            val m = Regex("PT(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?", RegexOption.IGNORE_CASE)
+                .find(iso) ?: return 0
+            val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+            val min = m.groupValues[2].toDoubleOrNull() ?: 0.0
+            val s = m.groupValues[3].toDoubleOrNull() ?: 0.0
+            return (h * 3600.0 + min * 60.0 + s).toInt()
+        }
+
+        fun formatQualityBadge(height: Int, fps: Double): String {
+            if (height <= 0) return ""
+            val base = if (height >= 2160) "4K" else "${height}p"
+            return if (fps >= 50.0) "$base · ${fps.toInt()}fps" else base
+        }
+
+        fun bestDetectedQualityBadge(items: List<CapturedMediaItem>): String {
+            val videos = items.filter { it.category != FilgerMediaCategory.SUBTITLE }
+            val topByHeight = videos.filter { it.height > 0 }.maxByOrNull { it.height }
+            if (topByHeight != null) {
+                val base = if (topByHeight.height >= 2160) "4K" else "${topByHeight.height}p"
+                return if (topByHeight.fps >= 50.0) "${base}${topByHeight.fps.toInt()}" else base
+            }
+            return videos.firstOrNull { it.quality.isNotBlank() }?.quality.orEmpty()
+        }
+
+        fun resolveRelativeUrl(baseUrl: String, ref: String): String {
+            val trimmed = ref.trim()
+            if (trimmed.isEmpty()) return ""
+            return runCatching { URI(baseUrl).resolve(trimmed).toString() }.getOrDefault(trimmed)
+        }
+
+        fun parseHlsPlaylistMetadata(text: String, baseUrl: String): Pair<List<FilgerQualityVariant>, Int> {
+            val lines = text.lines()
+            val variants = mutableListOf<FilgerQualityVariant>()
+            var durationSec = 0.0
+            var pending: FilgerQualityVariant? = null
+
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                if (line.startsWith("#EXTINF:")) {
+                    val v = line.removePrefix("#EXTINF:").substringBefore(',').trim().toDoubleOrNull()
+                    if (v != null && v > 0.0) durationSec += v
+                    continue
+                }
+                if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                    val attrStr = line.removePrefix("#EXT-X-STREAM-INF:")
+                    val attrs = mutableMapOf<String, String>()
+                    for (m in HLS_ATTR_RE.findAll(attrStr)) {
+                        val value = m.groupValues[3].ifEmpty { m.groupValues[4] }
+                        attrs[m.groupValues[1]] = value
+                    }
+                    var w = 0
+                    var h = 0
+                    val res = attrs["RESOLUTION"].orEmpty().lowercase(Locale.ROOT)
+                    if (res.contains('x')) {
+                        val parts = res.split('x')
+                        w = parts.getOrNull(0)?.toIntOrNull() ?: 0
+                        h = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                    }
+                    val bw = attrs["AVERAGE-BANDWIDTH"]?.toLongOrNull()
+                        ?: attrs["BANDWIDTH"]?.toLongOrNull()
+                        ?: 0L
+                    val fps = parseFrameRate(attrs["FRAME-RATE"].orEmpty())
+                    val (vc, ac) = parseCodecPair(attrs["CODECS"].orEmpty())
+                    val label = when {
+                        h >= 2160 && fps >= 50.0 -> "4K 2160p · ${fps.toInt()}fps"
+                        h >= 2160 -> "4K 2160p"
+                        h > 0 && fps >= 50.0 -> "${h}p · ${fps.toInt()}fps"
+                        h > 0 -> "${h}p"
+                        bw > 0L -> formatFilgerBitrate(bw)
+                        else -> "Stream"
+                    }
+                    pending = FilgerQualityVariant(
+                        id = if (h > 0) "${h}p" else "v${variants.size + 1}",
+                        label = label,
+                        width = w,
+                        height = h,
+                        fps = fps,
+                        bitrateBps = bw,
+                        codec = vc,
+                        audioCodec = ac,
+                    )
+                    continue
+                }
+                if (line.startsWith("#")) continue
+                if (pending != null) {
+                    variants.add(pending.copy(url = resolveRelativeUrl(baseUrl, line)))
+                    pending = null
+                }
+            }
+
+            val sorted = variants.sortedWith(compareByDescending<FilgerQualityVariant> { it.height }.thenByDescending { it.bitrateBps })
+            val deduped = mutableListOf<FilgerQualityVariant>()
+            val seen = mutableSetOf<String>()
+            for (v in sorted) {
+                val k = "${v.height}-${v.bitrateBps / 150000L}-${v.codec}"
+                if (seen.add(k)) deduped.add(v)
+            }
+            return deduped to durationSec.toInt()
+        }
+
+        fun parseDashManifestMetadata(text: String): Pair<List<FilgerQualityVariant>, Int> {
+            val durMatch = Regex("""mediaPresentationDuration="([^"]+)"""", RegexOption.IGNORE_CASE).find(text)
+            val durationSec = durMatch?.groupValues?.getOrNull(1)?.let { parseIsoDurationSec(it) } ?: 0
+            val variants = mutableListOf<FilgerQualityVariant>()
+            val seen = mutableSetOf<String>()
+            for (m in DASH_REP_RE.findAll(text)) {
+                val attrs = m.groupValues[1]
+                fun getAttr(name: String): String =
+                    Regex("""$name="([^"]*)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+
+                val h = getAttr("height").toIntOrNull() ?: 0
+                val w = getAttr("width").toIntOrNull() ?: 0
+                if (h <= 0) continue
+                val bw = getAttr("bandwidth").toLongOrNull() ?: 0L
+                val fps = parseFrameRate(getAttr("frameRate"))
+                val (vc, ac) = parseCodecPair(getAttr("codecs"))
+                val k = "$h-${bw / 150000L}-$vc"
+                if (!seen.add(k)) continue
+                val estSize = if (durationSec > 0 && bw > 0L) (durationSec.toLong() * bw) / 8L else 0L
+                val label = when {
+                    h >= 2160 && fps >= 50.0 -> "4K 2160p · ${fps.toInt()}fps"
+                    h >= 2160 -> "4K 2160p"
+                    fps >= 50.0 -> "${h}p · ${fps.toInt()}fps"
+                    else -> "${h}p"
+                }
+                variants.add(
+                    FilgerQualityVariant(
+                        id = "${h}p",
+                        label = label,
+                        width = w,
+                        height = h,
+                        fps = fps,
+                        bitrateBps = bw,
+                        codec = vc,
+                        audioCodec = ac,
+                        sizeBytes = estSize,
+                    )
+                )
+            }
+            val sorted = variants.sortedWith(compareByDescending<FilgerQualityVariant> { it.height }.thenByDescending { it.bitrateBps })
+            return sorted to durationSec
         }
     }
 }
